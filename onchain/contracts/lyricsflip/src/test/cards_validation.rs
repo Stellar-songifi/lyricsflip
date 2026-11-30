@@ -316,11 +316,11 @@ fn add_cards_max_batch_returns_sequential_ids() {
 
     // 18 sequential cards hit artist `n % 3 == 0` six times and year
     // `1990 + n % 5 == 1990` four times.
-    let artist_zero = (MAX_CARDS_PER_BATCH + 2) / 3;
+    let artist_zero = MAX_CARDS_PER_BATCH.div_ceil(3);
     client.set_cards_per_round(&owner, &artist_zero);
     let artist0 = String::from_str(&env, "Artist 0");
     assert_eq!(client.get_cards_of_artist(&artist0).len(), artist_zero);
-    let year_1990 = (MAX_CARDS_PER_BATCH + 4) / 5;
+    let year_1990 = MAX_CARDS_PER_BATCH.div_ceil(5);
     client.set_cards_per_round(&owner, &year_1990);
     assert_eq!(client.get_cards_of_a_year(&1990).len(), year_1990);
 }

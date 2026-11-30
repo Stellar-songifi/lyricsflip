@@ -109,7 +109,7 @@ fi
 
 if ! stellar keys address "${IDENTITY}" &>/dev/null; then
   log "Generating identity '${IDENTITY}'…"
-  stellar keys generate --global "${IDENTITY}"
+  stellar keys generate "${IDENTITY}"
   if [[ "${NETWORK}" == "local" ]]; then
     log "Funding identity '${IDENTITY}' from local friendbot…"
     for attempt in $(seq 1 10); do

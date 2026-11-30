@@ -203,7 +203,7 @@ jobs:
         if: steps.specs.outputs.present == 'true'
         run: |
           if ! stellar keys address me >/dev/null 2>&1; then
-            stellar keys generate --global me
+            stellar keys generate me
           fi
           addr=$(stellar keys address me)
           curl -sf "http://localhost:8000/friendbot?addr=${addr}" >/dev/null || true

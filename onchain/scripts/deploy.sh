@@ -107,6 +107,20 @@ if [[ ! -f "${NFT_WASM}" ]]; then
   echo "ERROR: lyricsflip_nft.wasm not found after build."; exit 1
 fi
 
+if ! stellar keys address "${IDENTITY}" &>/dev/null; then
+  log "Generating identity '${IDENTITY}'…"
+  stellar keys generate --global "${IDENTITY}"
+  if [[ "${NETWORK}" == "local" ]]; then
+    log "Funding identity '${IDENTITY}' from local friendbot…"
+    for attempt in $(seq 1 10); do
+      if curl -s "http://localhost:8000/friendbot?addr=$(stellar keys address "${IDENTITY}")" | grep -q "successful"; then
+        break
+      fi
+      sleep 1
+    done
+  fi
+fi
+
 OWNER_ADDRESS="$(stellar keys address "${IDENTITY}")"
 log "Deploying as ${OWNER_ADDRESS} on ${NETWORK}…"
 

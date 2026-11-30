@@ -7,8 +7,17 @@ import { Wager, WagerStatus } from '../entities/wager.entity';
 describe('WagerService', () => {
   let service: WagerService;
   let repository: jest.Mocked<Repository<Wager>>;
+  let qbMock: any;
 
   beforeEach(async () => {
+    qbMock = {
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      groupBy: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue([]),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         WagerService,
@@ -20,13 +29,7 @@ describe('WagerService', () => {
             findAndCount: jest.fn(),
             create: jest.fn(),
             save: jest.fn(),
-            createQueryBuilder: jest.fn(() => ({
-              select: jest.fn().mockReturnThis(),
-              addSelect: jest.fn().mockReturnThis(),
-              where: jest.fn().mockReturnThis(),
-              groupBy: jest.fn().mockReturnThis(),
-              getRawMany: jest.fn(),
-            })),
+            createQueryBuilder: jest.fn(() => qbMock),
           },
         },
       ],

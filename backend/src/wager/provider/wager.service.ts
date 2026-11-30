@@ -84,7 +84,7 @@ export class WagerService {
       .getRawMany<{ asset: string; total: string }>();
 
     const result: Record<string, string> = {};
-    for (const row of rows) {
+    for (const row of rows ?? []) {
       result[row.asset] = row.total;
     }
     return result;

@@ -10,6 +10,7 @@ import { ConfigModule } from '@nestjs/config';
 import { JwtModule, JwtService } from '@nestjs/jwt';
 import { GenerateTokensProvider } from './generate-tokens-provider';
 import { RefreshTokenStore } from './refresh-tokens';
+import { UserService } from '../../user/providers/user.service';
 import jwtConfig from '../authConfig/jwt.config';
 
 process.env.JWT_SECRET = 'test-secret-lf351';
@@ -49,7 +50,7 @@ describe('GenerateTokensProvider', () => {
         GenerateTokensProvider,
         {
           // UserService is forwardRef'd — provide a stub so DI resolves.
-          provide: 'UserService',
+          provide: UserService,
           useValue: {},
         },
         { provide: RefreshTokenStore, useValue: refreshTokenStore },

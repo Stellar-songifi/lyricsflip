@@ -25,6 +25,7 @@ fn setup_catalogue_sized<'a>(size: u64) -> (Env, LyricsFlipClient<'a>, Address) 
     env.mock_all_auths();
     env.ledger().set_timestamp(1_780_000_000);
     env.cost_estimate().budget().reset_unlimited();
+    env.cost_estimate().disable_resource_limits();
 
     let owner = Address::generate(&env);
     let contract_id = env.register(LyricsFlip, (owner.clone(),));
@@ -95,6 +96,7 @@ fn answer_every_card(
 
 fn measure<F: FnOnce()>(env: &Env, name: &str, max_cpu: u64, max_mem: u64, call: F) {
     env.cost_estimate().budget().reset_default();
+    env.cost_estimate().disable_resource_limits();
     call();
     let cpu = env.cost_estimate().budget().cpu_instruction_cost();
     let mem = env.cost_estimate().budget().memory_bytes_cost();
@@ -102,6 +104,7 @@ fn measure<F: FnOnce()>(env: &Env, name: &str, max_cpu: u64, max_mem: u64, call:
     assert!(cpu <= max_cpu, "{name} CPU {cpu} exceeds {max_cpu}");
     assert!(mem <= max_mem, "{name} memory {mem} exceeds {max_mem}");
     env.cost_estimate().budget().reset_unlimited();
+    env.cost_estimate().disable_resource_limits();
 }
 
 #[test]

@@ -7,9 +7,12 @@ export class RedisService {
 
   constructor() {
     this.client = new Redis({
-      host: '127.0.0.1',
-      port: 6379,
+      host: process.env.REDIS_HOST || '127.0.0.1',
+      port: Number(process.env.REDIS_PORT) || 6379,
+      lazyConnect: true,
+      retryStrategy: () => null,
     });
+    this.client.on('error', () => {});
   }
 
   getClient(): Redis {

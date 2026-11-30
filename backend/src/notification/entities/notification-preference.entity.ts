@@ -25,7 +25,7 @@ export enum NotificationChannel {
 }
 
 @Entity('notification_preferences')
-@Index(['userId', 'type', 'channel'], { unique: true })
+@Index('IDX_notification_preferences_user_type_channel', ['userId', 'type', 'channel'], { unique: true })
 export class NotificationPreference {
   @PrimaryGeneratedColumn('uuid')
   id: string;

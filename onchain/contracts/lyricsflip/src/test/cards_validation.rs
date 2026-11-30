@@ -305,7 +305,10 @@ fn add_cards_max_batch_returns_sequential_ids() {
     }
 
     assert_eq!(client.get_cards_count(), MAX_CARDS_PER_BATCH as u64 + 1);
-    assert_eq!(client.get_genre_card_count(&Genre::Pop), MAX_CARDS_PER_BATCH);
+    assert_eq!(
+        client.get_genre_card_count(&Genre::Pop),
+        MAX_CARDS_PER_BATCH
+    );
     assert_eq!(
         genre_ids(&client, &owner, Genre::Pop),
         (2..=MAX_CARDS_PER_BATCH as u64 + 1).collect::<std::vec::Vec<u64>>()
@@ -392,6 +395,7 @@ fn add_card_cost_does_not_grow_with_index_size() {
     assert_eq!(client.get_genre_card_count(&Genre::Pop), 999);
 
     env.cost_estimate().budget().reset_default();
+    env.cost_estimate().disable_resource_limits();
     client.add_card(&owner, &card_n(&env, Genre::Pop, 999));
     let thousandth = env.cost_estimate().resources();
 

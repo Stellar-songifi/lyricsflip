@@ -35,6 +35,7 @@ describe('SongChainSyncService', () => {
 
   const configValues: Record<string, unknown> = {
     SOROBAN_ADMIN_SECRET_KEY: 'S...secret',
+    SOROBAN_ADMIN_PUBLIC_KEY: 'GADMIN',
     'soroban.contractIds': ['C...contract'],
     'soroban.rpcUrl': 'https://soroban-testnet.stellar.org',
     'stellar.network': 'testnet',
@@ -65,12 +66,14 @@ describe('SongChainSyncService', () => {
     await expect(service.addCards(songs)).rejects.toThrow(/max/i);
   });
 
-  it('throws when the admin secret key is not configured', async () => {
+  it('throws when the admin public key is not configured', async () => {
     configService.get.mockImplementation((key: string) =>
-      key === 'SOROBAN_ADMIN_SECRET_KEY' ? undefined : configValues[key],
+      key === 'SOROBAN_ADMIN_PUBLIC_KEY' || key === 'SOROBAN_ADMIN_SECRET_KEY'
+        ? undefined
+        : configValues[key],
     );
     await expect(service.addCards([song()])).rejects.toThrow(
-      /SOROBAN_ADMIN_SECRET_KEY/,
+      /SOROBAN_ADMIN_(SECRET|PUBLIC)_KEY/,
     );
   });
 

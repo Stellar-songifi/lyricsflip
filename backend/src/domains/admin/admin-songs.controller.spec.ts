@@ -21,7 +21,7 @@ describe('AdminSongsController', () => {
             create: jest.fn(),
             update: jest.fn(),
             remove: jest.fn(),
-            approve: jest.fn(),
+            approveSong: jest.fn(),
           },
         },
         {

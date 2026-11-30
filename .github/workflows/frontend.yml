@@ -18,6 +18,13 @@ jobs:
     defaults:
       run:
         working-directory: frontend
+    services:
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 10s
+          --health-timeout 5s --health-retries 5
     env:
       # Required to boot the backend while exporting its OpenAPI spec.
       DATABASE_URL: postgres://postgres:postgres@localhost:5432/lyricsflip
@@ -191,6 +198,15 @@ jobs:
         uses: taiki-e/install-action@v2
         with:
           tool: stellar-cli
+
+      - name: Setup Stellar CLI identity
+        if: steps.specs.outputs.present == 'true'
+        run: |
+          if ! stellar keys address me >/dev/null 2>&1; then
+            stellar keys generate --global me
+          fi
+          addr=$(stellar keys address me)
+          curl -sf "http://localhost:8000/friendbot?addr=${addr}" >/dev/null || true
 
       - name: Deploy and seed contracts
         if: steps.specs.outputs.present == 'true'

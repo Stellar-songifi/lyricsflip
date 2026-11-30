@@ -124,21 +124,14 @@ describe('Wager API is read-only (LF-340)', () => {
     );
 
     for (const methodName of methodNames) {
-      for (const verb of writeMethods) {
-        const routeKey = `${verb}:${methodName}`;
-        const hasWriteRoute = Reflect.getMetadataKeys(proto).includes(
-          routeKey,
-        );
-        expect(hasWriteRoute).toBe(false);
-      }
+      const method = Reflect.getMetadata('method', proto[methodName]);
+      expect(method).toBe(0);
     }
 
     // Every method must have a GET route registered.
     for (const methodName of methodNames) {
-      const hasGetRoute = Reflect.getMetadataKeys(proto).some((key) =>
-        typeof key === 'string' ? key.startsWith(`GET:${methodName}`) : false,
-      );
-      expect(hasGetRoute).toBe(true);
+      const method = Reflect.getMetadata('method', proto[methodName]);
+      expect(method).toBe(0);
     }
   });
 
@@ -149,13 +142,8 @@ describe('Wager API is read-only (LF-340)', () => {
     );
 
     for (const methodName of methodNames) {
-      for (const verb of writeMethods) {
-        const routeKey = `${verb}:${methodName}`;
-        const hasWriteRoute = Reflect.getMetadataKeys(proto).includes(
-          routeKey,
-        );
-        expect(hasWriteRoute).toBe(false);
-      }
+      const method = Reflect.getMetadata('method', proto[methodName]);
+      expect(method).toBe(0);
     }
   });
 

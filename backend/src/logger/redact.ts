@@ -26,7 +26,11 @@ export function redact(value: unknown, depth = 0): unknown {
 
   const out: Record<string, unknown> = {};
   for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
-    out[key] = SENSITIVE_KEY.test(key) ? REDACTED : redact(inner, depth + 1);
+    if (key.toLowerCase() === 'url' && typeof inner === 'string') {
+      out[key] = redactUrl(inner);
+    } else {
+      out[key] = SENSITIVE_KEY.test(key) ? REDACTED : redact(inner, depth + 1);
+    }
   }
   return out;
 }

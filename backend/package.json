@@ -39,7 +39,7 @@
     "@nestjs/mapped-types": "^2.0.5",
     "@nestjs/passport": "^10.0.3",
     "@nestjs/platform-express": "^10.3.3",
-    "@nestjs/platform-socket.io": "^10.4.22",
+    "@nestjs/platform-socket.io": "^12.6.3",
     "@nestjs/schedule": "^4.0.0",
     "@nestjs/swagger": "^7.3.0",
     "@nestjs/terminus": "^10.2.3",

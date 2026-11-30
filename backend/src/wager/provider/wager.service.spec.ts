@@ -7,8 +7,17 @@ import { Wager, WagerStatus } from '../entities/wager.entity';
 describe('WagerService', () => {
   let service: WagerService;
   let repository: jest.Mocked<Repository<Wager>>;
+  let qbMock: any;
 
   beforeEach(async () => {
+    qbMock = {
+      select: jest.fn().mockReturnThis(),
+      addSelect: jest.fn().mockReturnThis(),
+      where: jest.fn().mockReturnThis(),
+      groupBy: jest.fn().mockReturnThis(),
+      getRawMany: jest.fn().mockResolvedValue([]),
+    };
+
     const module: TestingModule = await Test.createTestingModule({
       providers: [
         WagerService,
@@ -20,13 +29,7 @@ describe('WagerService', () => {
             findAndCount: jest.fn(),
             create: jest.fn(),
             save: jest.fn(),
-            createQueryBuilder: jest.fn(() => ({
-              select: jest.fn().mockReturnThis(),
-              addSelect: jest.fn().mockReturnThis(),
-              where: jest.fn().mockReturnThis(),
-              groupBy: jest.fn().mockReturnThis(),
-              getRawMany: jest.fn(),
-            })),
+            createQueryBuilder: jest.fn(() => qbMock),
           },
         },
       ],
@@ -143,10 +146,17 @@ describe('WagerService', () => {
   });
 
   describe('sumEscrowedAmounts', () => {
+    const getQb = () =>
+      repository.createQueryBuilder() as unknown as {
+        select: jest.Mock;
+        addSelect: jest.Mock;
+        where: jest.Mock;
+        groupBy: jest.Mock;
+        getRawMany: jest.Mock;
+      };
+
     it('sums escrowed wager amounts grouped by asset', async () => {
-      const qb = (repository.createQueryBuilder as jest.Mock)();
-      (qb.getRawMany as jest.Mock).mockResolvedValue([
-      const qb = repository.createQueryBuilder();
+      const qb = getQb();
       qb.getRawMany.mockResolvedValue([
         { asset: 'native', total: '1500000000' },
         { asset: 'USDC', total: '5000000' },
@@ -170,9 +180,7 @@ describe('WagerService', () => {
     });
 
     it('returns an empty object when no escrowed wagers exist', async () => {
-      const qb = (repository.createQueryBuilder as jest.Mock)();
-      (qb.getRawMany as jest.Mock).mockResolvedValue([]);
-      const qb = repository.createQueryBuilder();
+      const qb = getQb();
       qb.getRawMany.mockResolvedValue([]);
 
       const result = await service.sumEscrowedAmounts();
@@ -181,8 +189,8 @@ describe('WagerService', () => {
     });
 
     it('handles a single asset correctly', async () => {
-      const qb = (repository.createQueryBuilder as jest.Mock)();
-      (qb.getRawMany as jest.Mock).mockResolvedValue([
+      const qb = getQb();
+      qb.getRawMany.mockResolvedValue([
         { asset: 'native', total: '42000' },
       ]);
 

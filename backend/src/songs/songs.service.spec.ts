@@ -2,7 +2,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { getRepositoryToken } from '@nestjs/typeorm';
 import { NotFoundException } from '@nestjs/common';
 import { SongsService } from './songs.service';
-import { Song, SongStatus } from './entities/song.entity';
+import { Song, SongStatus, UNPUBLISHED_STATUSES } from './entities/song.entity';
 import { Tag } from './entities/tag.entity';
 import { Genre } from './enums/genre.enum';
 import { CreateSongDto } from './dto/create-song.dto';
@@ -106,9 +106,12 @@ describe('SongsService', () => {
         limit: 10,
       });
 
-      expect(qb.where).toHaveBeenCalledWith('song.status != :draft', {
-        draft: SongStatus.DRAFT,
-      });
+      expect(qb.where).toHaveBeenCalledWith(
+        'song.status NOT IN (:...unpublished)',
+        {
+          unpublished: UNPUBLISHED_STATUSES,
+        },
+      );
       expect(qb.andWhere).toHaveBeenCalledWith('song.genre = :genre', {
         genre: Genre.Rock,
       });
@@ -179,9 +182,12 @@ describe('SongsService', () => {
       await expect(service.getRandom(Genre.Jazz)).rejects.toThrow(
         NotFoundException,
       );
-      expect(qb.where).toHaveBeenCalledWith('song.status != :draft', {
-        draft: SongStatus.DRAFT,
-      });
+      expect(qb.where).toHaveBeenCalledWith(
+        'song.status NOT IN (:...unpublished)',
+        {
+          unpublished: UNPUBLISHED_STATUSES,
+        },
+      );
       expect(qb.andWhere).toHaveBeenCalledWith('song.genre = :genre', {
         genre: Genre.Jazz,
       });

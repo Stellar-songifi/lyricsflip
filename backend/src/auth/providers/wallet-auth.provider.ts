@@ -85,10 +85,9 @@ export class WalletAuthProvider {
       throw new UnauthorizedException('Invalid signature');
     }
 
-    const { user } = await this.userService.findOrCreateByStellarAddress(
-      address,
-      referralCode,
-    );
+    const { user } = referralCode
+      ? await this.userService.findOrCreateByStellarAddress(address, referralCode)
+      : await this.userService.findOrCreateByStellarAddress(address);
     return this.generateTokensProvider.generateTokens(user);
   }
 

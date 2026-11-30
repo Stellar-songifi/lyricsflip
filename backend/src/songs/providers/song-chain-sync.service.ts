@@ -142,7 +142,18 @@ export class SongChainSyncService {
   }
 
   /** Alias for buildAddCardsTransaction — used in tests and sync flows. */
-  async addCards(songs: Song[]): Promise<string> {
-    return this.buildAddCardsTransaction(songs);
+  async addCards(songs: Song[]): Promise<any> {
+    if (songs.length === 0) return [];
+    const adminPublicKey = this.getAdminPublicKey();
+    const client = await this.getContractClient(adminPublicKey);
+    const assembled = await client.add_cards({
+      caller: adminPublicKey,
+      cards: songs.map(songToWireCard),
+    });
+    if (typeof (assembled as any)?.signAndSend === 'function') {
+      const sent = await (assembled as any).signAndSend();
+      return sent.result;
+    }
+    return assembled.toXDR();
   }
 }

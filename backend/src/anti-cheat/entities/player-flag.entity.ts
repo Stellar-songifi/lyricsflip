@@ -34,9 +34,9 @@ export enum ModerationStatus {
  * itself.
  */
 @Entity('player_flags')
-@Index(['address', 'roundId'], { unique: true })
-@Index(['status'])
-@Index(['address'])
+@Index('IDX_player_flags_address_round_id', ['address', 'roundId'], { unique: true })
+@Index('IDX_player_flags_status', ['status'])
+@Index('IDX_player_flags_address', ['address'])
 export class PlayerFlag {
   @PrimaryGeneratedColumn('uuid')
   id: string;
@@ -45,7 +45,6 @@ export class PlayerFlag {
    * Stellar G… public key of the flagged player. Stored as the canonical
    * identifier because on-chain play is address-keyed.
    */
-  @Index()
   @Column({ type: 'varchar', length: 128 })
   address: string;
 

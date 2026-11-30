@@ -55,6 +55,17 @@ class InMemoryRedis {
     this.store.delete(key);
   }
 
+  async incrWithTtl(key: string, ttl: number): Promise<number> {
+    const e = this.store.get(key);
+    const current = e ? parseInt(e.value, 10) || 0 : 0;
+    const next = current + 1;
+    this.store.set(key, {
+      value: String(next),
+      exp: Date.now() + ttl * 1000,
+    });
+    return next;
+  }
+
   /** Test helper: check stored value directly. */
   raw(key: string) {
     return this.store.get(key);

@@ -62,8 +62,8 @@ export class Referral {
    * double-crediting: a referee's first qualifying round is recorded here and
    * any subsequent round events for the same referee are ignored.
    */
-  @Index()
-  @Column({ type: 'varchar', length: 128, nullable: true })
+  @Index('IDX_referrals_first_round_id')
+  @Column({ name: 'first_round_id', type: 'varchar', length: 128, nullable: true })
   firstRoundId: string | null;
 
   /**
@@ -72,7 +72,7 @@ export class Referral {
    * event for this referee is processed.  Used by the minimum-account-age
    * anti-abuse check.
    */
-  @Column({ type: 'integer', nullable: true })
+  @Column({ name: 'referee_joined_ledger', type: 'integer', nullable: true })
   refereeJoinedLedger: number | null;
 
   @CreateDateColumn()

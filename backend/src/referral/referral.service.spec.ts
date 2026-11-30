@@ -173,10 +173,11 @@ describe('ReferralService', () => {
     };
 
     beforeEach(() => {
-      userRepo.findOne
-        .mockResolvedValueOnce(REFEREE)       // first result: referee
-        .mockResolvedValueOnce(null)           // second result: unknown player
-        .mockResolvedValue(REFERRER);          // referrer lookup inside issueReward
+      userRepo.findOne.mockImplementation(async (opts: any) => {
+        if (opts?.where?.stellarAddress === 'GREFEREE') return REFEREE;
+        if (opts?.where?.id === 'referrer-id') return REFERRER;
+        return null;
+      });
 
       referralRepo.findOne
         .mockResolvedValueOnce(PENDING_REFERRAL)
@@ -185,7 +186,7 @@ describe('ReferralService', () => {
       roundPlayerRepo.findOne.mockResolvedValue({ joinedLedger: 500 });
 
       const txManager = makeTxManager({});
-      txManager.findOneOrFail.mockResolvedValue({ ...REFERRER });
+      txManager.findOneOrFail.mockResolvedValue({ ...REFERRER } as never);
       dataSource.transaction.mockImplementation((cb: (m: any) => Promise<void>) =>
         cb(txManager),
       );
@@ -207,10 +208,11 @@ describe('ReferralService', () => {
 
     it('rejects same-round self-referral (referrer played in the same round)', async () => {
       // Reset mocks — referrer is ALSO in the round.
-      userRepo.findOne
-        .mockResolvedValueOnce(REFEREE)
-        .mockResolvedValueOnce(null)
-        .mockResolvedValue({ ...REFERRER, stellarAddress: 'GOTHER' }); // referrer = GOTHER
+      userRepo.findOne.mockImplementation(async (opts: any) => {
+        if (opts?.where?.stellarAddress === 'GREFEREE') return REFEREE;
+        if (opts?.where?.id === 'referrer-id') return { ...REFERRER, stellarAddress: 'GOTHER' };
+        return null;
+      });
 
       referralRepo.findOne.mockResolvedValueOnce(PENDING_REFERRAL).mockResolvedValue(null);
       roundPlayerRepo.findOne.mockResolvedValue({ joinedLedger: 500 });

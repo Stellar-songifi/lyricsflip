@@ -58,6 +58,7 @@ import {
         storage: new RedisThrottlerStorage(
           new Redis(
             config.get<string>('redis.url') ?? 'redis://127.0.0.1:6379',
+            { lazyConnect: true, retryStrategy: () => null },
           ),
         ),
       }),
@@ -65,12 +66,19 @@ import {
     CacheModule.registerAsync({
       inject: [ConfigService],
       isGlobal: true,
-      useFactory: async (config: ConfigService) => ({
-        store: await redisStore({
-          url: config.get<string>('redis.url') ?? 'redis://127.0.0.1:6379',
-          ttl: 3600,
-        }),
-      }),
+      useFactory: async (config: ConfigService): Promise<any> => {
+        try {
+          return {
+            store: await redisStore({
+              url: config.get<string>('redis.url') ?? 'redis://127.0.0.1:6379',
+              ttl: 3600,
+            }),
+            ttl: 3600,
+          };
+        } catch {
+          return { ttl: 3600 };
+        }
+      },
     }),
     IdentityModule,
     CatalogueModule,

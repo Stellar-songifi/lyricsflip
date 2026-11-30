@@ -25,24 +25,22 @@ export class ReferralCredit {
   id: string;
 
   /** UUID of the user who gets the reward. */
-  @Index()
-  @Column({ type: 'uuid' })
+  @Column({ name: 'referrer_id', type: 'uuid' })
   referrerId: string;
 
   /** UUID of the user whose first round triggered the credit. */
-  @Index()
-  @Column({ type: 'uuid' })
+  @Column({ name: 'referee_id', type: 'uuid' })
   refereeId: string;
 
   /**
    * On-chain round ID.  Together with referrerId and refereeId this forms the
    * natural key that prevents duplicate credits.
    */
-  @Column({ type: 'varchar', length: 128 })
+  @Column({ name: 'round_id', type: 'varchar', length: 128 })
   roundId: string;
 
   /** Points awarded to the referrer for this credit. */
-  @Column({ type: 'integer' })
+  @Column({ name: 'points_awarded', type: 'integer' })
   pointsAwarded: number;
 
   /**
@@ -50,10 +48,9 @@ export class ReferralCredit {
    * cap query (`WHERE creditedAt >= today`) uses a plain date comparison
    * rather than CREATE_DATE timezone gymnastics.
    */
-  @Index()
-  @Column({ type: 'timestamptz' })
+  @Column({ name: 'credited_at', type: 'timestamptz' })
   creditedAt: Date;
 
-  @CreateDateColumn()
+  @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt: Date;
 }

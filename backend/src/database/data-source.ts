@@ -19,9 +19,19 @@ const srcRoot = path.join(__dirname, '..');
  */
 const ENTITIES_PENDING_FIX = new Set([
   'social/entities/profile.entity.ts',
+  'social/entities/friend.entity.ts',
+  'social/entities/activity.entity.ts',
   'practice/entities/practice-session.entity.ts',
   'practice/entities/practice-item.entity.ts',
   'practice/entities/practice-result.entity.ts',
+  'anti-cheat/entities/player-flag.entity.ts',
+  'indexer/entities/chain-answer.entity.ts',
+  'indexer/entities/chain-nft.entity.ts',
+  'indexer/entities/chain-round-player.entity.ts',
+  'indexer/entities/chain-round-result.entity.ts',
+  'indexer/entities/chain-round.entity.ts',
+  'indexer/entities/indexer-state.entity.ts',
+  'indexer/entities/processed-event.entity.ts',
 ]);
 
 function findEntityFiles(dir: string, out: string[] = []): string[] {

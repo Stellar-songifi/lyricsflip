@@ -70,7 +70,12 @@ export class AppLogger implements LoggerService {
       level === 'error' && typeof args[0] === 'string' && args[0].includes('\n')
         ? (args.shift() as string)
         : undefined;
-    const fields = args.length ? { meta: args.length === 1 ? args[0] : args } : undefined;
+    const fields =
+      args.length === 1 && typeof args[0] === 'object' && args[0] !== null && !Array.isArray(args[0])
+        ? (args[0] as Record<string, unknown>)
+        : args.length
+          ? { meta: args.length === 1 ? args[0] : args }
+          : undefined;
 
     if (typeof message === 'object' && message !== null && !(message instanceof Error)) {
       this.emit(level, '', context, stack, { ...(message as object), ...fields });

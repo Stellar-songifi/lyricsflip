@@ -19,6 +19,16 @@ jobs:
       run:
         working-directory: frontend
     services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: lyricsflip
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 10s
+          --health-timeout 5s --health-retries 5
       redis:
         image: redis:7
         ports: ["6379:6379"]
@@ -206,7 +216,13 @@ jobs:
             stellar keys generate me
           fi
           addr=$(stellar keys address me)
-          curl -sf "http://localhost:8000/friendbot?addr=${addr}" >/dev/null || true
+          for i in $(seq 1 30); do
+            if curl -s "http://localhost:8000/friendbot?addr=${addr}" | grep -q "successful"; then
+              echo "Friendbot funded me successfully."
+              break
+            fi
+            sleep 2
+          done
 
       - name: Deploy and seed contracts
         if: steps.specs.outputs.present == 'true'

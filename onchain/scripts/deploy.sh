@@ -110,18 +110,21 @@ fi
 if ! stellar keys address "${IDENTITY}" &>/dev/null; then
   log "Generating identity '${IDENTITY}'…"
   stellar keys generate "${IDENTITY}"
-  if [[ "${NETWORK}" == "local" ]]; then
-    log "Funding identity '${IDENTITY}' from local friendbot…"
-    for attempt in $(seq 1 10); do
-      if curl -s "http://localhost:8000/friendbot?addr=$(stellar keys address "${IDENTITY}")" | grep -q "successful"; then
-        break
-      fi
-      sleep 1
-    done
-  fi
 fi
 
 OWNER_ADDRESS="$(stellar keys address "${IDENTITY}")"
+
+if [[ "${NETWORK}" == "local" ]]; then
+  log "Ensuring identity '${IDENTITY}' is funded from local friendbot…"
+  for attempt in $(seq 1 30); do
+    if curl -s "http://localhost:8000/friendbot?addr=${OWNER_ADDRESS}" | grep -q "successful"; then
+      log "Identity '${IDENTITY}' funded successfully."
+      break
+    fi
+    sleep 2
+  done
+fi
+
 log "Deploying as ${OWNER_ADDRESS} on ${NETWORK}…"
 
 # Record SHA-256 hashes of the build artifacts (used by the deploy workflow).

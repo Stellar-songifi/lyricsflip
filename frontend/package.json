@@ -26,7 +26,7 @@
     "contracts:seed:local": "bash ../onchain/scripts/seed-cards.sh local",
     "check:bindings": "bash ../onchain/scripts/check-bindings-fresh.sh",
     "check:i18n": "node scripts/check-i18n-keys.mjs",
-    "generate:api": "openapi-typescript ../backend/openapi.json -o src/services/generated/api.ts",
+    "generate:api": "openapi-typescript ../backend/openapi.json -o src/services/generated/api.ts && prettier --write src/services/generated/api.ts",
     "check:api": "npm run generate:api && git diff --exit-code -- src/services/generated",
     "knip": "knip"
   },

@@ -24,15 +24,18 @@ export function redact(value: unknown, depth = 0): unknown {
   }
   if (Array.isArray(value)) return value.map((item) => redact(item, depth + 1));
 
-  const out: Record<string, unknown> = {};
-  for (const [key, inner] of Object.entries(value as Record<string, unknown>)) {
-    if (key.toLowerCase() === 'url' && typeof inner === 'string') {
-      out[key] = redactUrl(inner);
-    } else {
-      out[key] = SENSITIVE_KEY.test(key) ? REDACTED : redact(inner, depth + 1);
-    }
-  }
-  return out;
+  return Object.fromEntries(
+    Object.entries(value as Record<string, unknown>)
+      .filter(([key]) => key !== '__proto__' && key !== 'constructor' && key !== 'prototype')
+      .map(([key, inner]) => [
+        key,
+        key.toLowerCase() === 'url' && typeof inner === 'string'
+          ? redactUrl(inner)
+          : SENSITIVE_KEY.test(key)
+            ? REDACTED
+            : redact(inner, depth + 1),
+      ]),
+  );
 }
 
 /** Strips the query string's sensitive params, e.g. `?token=...`. */

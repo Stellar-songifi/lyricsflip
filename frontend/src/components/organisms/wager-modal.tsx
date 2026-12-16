@@ -17,9 +17,13 @@ import { useRouter } from 'next/navigation';
 import { useStellar } from '@/lib/stellar/hooks/use-stellar';
 import { GENRE_OPTIONS } from '@/lib/stellar/genres';
 import type { Genre } from '@/lib/stellar/types';
-import { useXlmBalance, MIN_FEE_STROOPS } from '@/lib/stellar/hooks/use-xlm-balance';
+import {
+  useXlmBalance,
+  MIN_FEE_STROOPS,
+} from '@/lib/stellar/hooks/use-xlm-balance';
 import {
   WAGER_ASSET_CODE,
+  STELLAR_DECIMALS,
   MIN_WAGER_STROOPS,
   MAX_WAGER_STROOPS,
   formatAmount,
@@ -27,13 +31,15 @@ import {
 } from '@/lib/utils';
 
 // Map form genre values to contract Genre enum variants and labels
-export const GENRE_MAPPING: Record<string, { variant: Genre; display: string }> =
-  Object.fromEntries(
-    GENRE_OPTIONS.map(({ value, label }) => [
-      value,
-      { variant: value, display: label },
-    ]),
-  );
+export const GENRE_MAPPING: Record<
+  string,
+  { variant: Genre; display: string }
+> = Object.fromEntries(
+  GENRE_OPTIONS.map(({ value, label }) => [
+    value,
+    { variant: value, display: label },
+  ]),
+);
 
 export type GenreKey = keyof typeof GENRE_MAPPING;
 
@@ -85,7 +91,9 @@ export function WagerModal() {
     }
 
     const stakeStroops = parseAmountToStroops(wagerDetails.wagerAmount);
-    if (!wagerDetails.wagerAmount || stakeStroops <= BigInt(0)) {
+    if (wagerDetails.wagerAmount.split('.')[1]?.length > STELLAR_DECIMALS) {
+      errors.wagerAmount = `Wager amount supports up to ${STELLAR_DECIMALS} decimal places`;
+    } else if (!wagerDetails.wagerAmount || stakeStroops <= BigInt(0)) {
       errors.wagerAmount = 'A positive wager amount is required';
     } else if (stakeStroops < MIN_WAGER_STROOPS) {
       errors.wagerAmount = `Minimum wager is ${formatAmount(MIN_WAGER_STROOPS)} ${WAGER_ASSET_CODE}`;
@@ -174,7 +182,9 @@ export function WagerModal() {
     } catch (err) {
       console.error('Error creating round:', err);
       setSubmissionError(
-        err instanceof Error ? err.message : 'Failed to create round. Please try again.',
+        err instanceof Error
+          ? err.message
+          : 'Failed to create round. Please try again.',
       );
     } finally {
       setIsSubmitting(false);
@@ -182,7 +192,9 @@ export function WagerModal() {
   };
 
   const currentStakeStroops = parseAmountToStroops(wagerDetails.wagerAmount);
-  const isBalanceInsufficient = isBelowRequired(currentStakeStroops + MIN_FEE_STROOPS);
+  const isBalanceInsufficient = isBelowRequired(
+    currentStakeStroops + MIN_FEE_STROOPS,
+  );
 
   const renderWagerForm = () => (
     <div className="grid gap-4">
@@ -240,14 +252,18 @@ export function WagerModal() {
 
       {/* Configured Round Parameters (Replaces unsupported duration and odds fields) */}
       <div className="rounded-lg border border-border bg-muted/40 p-3 text-xs space-y-1">
-        <span className="font-semibold text-foreground">Configured Round Rules:</span>
+        <span className="font-semibold text-foreground">
+          Configured Round Rules:
+        </span>
         <div className="flex justify-between text-muted-foreground">
           <span>Cards per Round:</span>
           <span className="font-medium text-foreground">5 Questions</span>
         </div>
         <div className="flex justify-between text-muted-foreground">
           <span>Answer Window:</span>
-          <span className="font-medium text-foreground">15s per Question (~75s total)</span>
+          <span className="font-medium text-foreground">
+            15s per Question (~75s total)
+          </span>
         </div>
         <div className="flex justify-between text-muted-foreground">
           <span>Escrow Pot:</span>
@@ -258,7 +274,9 @@ export function WagerModal() {
       {/* Escrow Deposit & Balance Section */}
       <div className="bg-muted/30 p-4 rounded-lg flex flex-col gap-3 border border-border">
         <div className="flex justify-between items-center text-xs">
-          <span className="font-medium text-muted-foreground">Wallet Balance:</span>
+          <span className="font-medium text-muted-foreground">
+            Wallet Balance:
+          </span>
           <span className="font-semibold text-primary">
             {walletBalanceFormatted ?? '0'} {WAGER_ASSET_CODE}
           </span>
@@ -282,6 +300,7 @@ export function WagerModal() {
               name="your-wager"
               id="your-wager"
               value={wagerDetails.wagerAmount}
+              aria-invalid={Boolean(formErrors.wagerAmount)}
               onChange={(e) => handleWagerChange(e.target.value)}
               className={`border-none shadow-none focus-visible:ring-0 ${formErrors.wagerAmount ? 'border-red-500' : ''}`}
               placeholder="e.g. 5"
@@ -295,7 +314,8 @@ export function WagerModal() {
           )}
           {isBalanceInsufficient && !formErrors.wagerAmount && (
             <p className="text-amber-500 text-xs">
-              Warning: Insufficient balance to cover stake and transaction fee reserve.
+              Warning: Insufficient balance to cover stake and transaction fee
+              reserve.
             </p>
           )}
         </div>
@@ -311,7 +331,9 @@ export function WagerModal() {
     <Modal
       isOpen={isModalOpen}
       onClose={closeModal}
-      title={stage === 'form' ? 'Wager (Single Player)' : 'Escrow Deposit Summary'}
+      title={
+        stage === 'form' ? 'Wager (Single Player)' : 'Escrow Deposit Summary'
+      }
       description={
         stage === 'form'
           ? 'Select your genre, specify your stake to escrow in the contract, and answer questions before time runs out.'

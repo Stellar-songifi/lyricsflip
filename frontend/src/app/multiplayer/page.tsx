@@ -1,5 +1,6 @@
 'use client';
 
+import { useTranslations } from 'next-intl';
 import { Button } from '@/components/atoms/button';
 import { GENRE_VALUES, type Genre } from '@/lib/stellar/types';
 import { useStellar } from '@/lib/stellar/hooks/use-stellar';
@@ -36,6 +37,14 @@ export default function MultiplayerLobbyPage() {
   const [errorState, setError] = useState<string | null>(null);
   const [busyRoundId, setBusyRoundId] = useState<string | null>(null);
   const [page, setPage] = useState(0);
+
+  useEffect(() => {
+    const destination = new URLSearchParams(window.location.search).get('roundId');
+    if (destination && /^\d+$/.test(destination)) {
+      setRoundId(destination);
+      setInviteCode(new URLSearchParams(window.location.hash.slice(1)).get('invite') ?? '');
+    }
+  }, []);
 
   const openRounds = useOpenRounds({ systemCalls });
   const profiles = useProfileStore((state) => state.profiles);

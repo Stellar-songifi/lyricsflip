@@ -18,7 +18,11 @@ const mockToastError = jest.fn();
 const mockFinalizeRound = jest.fn().mockResolvedValue(undefined);
 const mockGetRoundScores = jest.fn().mockResolvedValue({ GPLAYER1: 1 });
 
+let mockSearch = 'roundId=1';
+const mockCreateSoloRound = jest.fn();
 const mockSystemCalls = {
+  createSoloRound: mockCreateSoloRound,
+  getCardsPerRound: jest.fn().mockResolvedValue(5),
   getRound: mockGetRound,
   getRoundCards: mockGetRoundCards,
   startRound: mockStartRound,
@@ -34,6 +38,10 @@ const mockSystemCalls = {
   getRoundScores: mockGetRoundScores,
 };
 
+jest.mock('next-intl', () => ({
+  useTranslations: () => (key: string) => key,
+}));
+
 jest.mock('sonner', () => ({
   toast: {
     error: (...args: unknown[]) => mockToastError(...args),
@@ -44,7 +52,7 @@ jest.mock('sonner', () => ({
 
 jest.mock('next/navigation', () => ({
   useRouter: () => ({ push: jest.fn(), back: jest.fn(), prefetch: jest.fn() }),
-  useSearchParams: () => new URLSearchParams('roundId=1'),
+  useSearchParams: () => new URLSearchParams(mockSearch),
 }));
 
 jest.mock('@/lib/stellar/hooks/use-stellar', () => ({
@@ -98,6 +106,7 @@ const question = {
 
 describe('SinglePlayerPage', () => {
   beforeEach(() => {
+    mockSearch = 'roundId=1';
     jest.clearAllMocks();
     mockGetRound.mockResolvedValue(round);
     mockGetRoundCards.mockResolvedValue([BigInt(7)]);
@@ -114,6 +123,33 @@ describe('SinglePlayerPage', () => {
     });
     mockIsMilestoneClaimed.mockResolvedValue(false);
     mockClaimReward.mockResolvedValue(BigInt(100));
+  });
+
+  it('selects one round when startup runs twice before the wallet resolves', async () => {
+    mockSearch = 'genre=Pop';
+    let accept!: (value: unknown) => void;
+    mockCreateSoloRound.mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+    render(<React.StrictMode><SinglePlayerPage /></React.StrictMode>);
+    await waitFor(() => expect(mockCreateSoloRound).toHaveBeenCalledTimes(1));
+    await act(async () => accept({ roundId: BigInt(8), question, startedAtMs: Date.now() }));
+    expect(await screen.findByText(question.lyric)).toBeVisible();
+    expect(mockGetRound.mock.calls).toEqual([[BigInt(8)]]);
+  });
+
+  it('retries the same genre once after the wallet declines', async () => {
+    mockSearch = 'genre=Pop';
+    let accept!: (value: unknown) => void;
+    mockCreateSoloRound.mockRejectedValueOnce(new Error('Signature declined'))
+      .mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+    render(<React.StrictMode><SinglePlayerPage /></React.StrictMode>);
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Signature declined');
+    const retry = screen.getByRole('button', { name: /retry|try again/i });
+    act(() => { retry.click(); retry.click(); });
+    await waitFor(() => expect(mockCreateSoloRound.mock.calls).toEqual([['Pop'], ['Pop']]));
+    await act(async () => accept({ roundId: BigInt(7), question, startedAtMs: Date.now() }));
+    expect(await screen.findByText(question.lyric)).toBeVisible();
+    expect(mockGetRound.mock.calls).toEqual([[BigInt(7)]]);
   });
 
   it('loads the round and renders the lyric with four answer options', async () => {

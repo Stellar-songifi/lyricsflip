@@ -41,7 +41,12 @@ function buildService(configOverrides: Record<string, unknown> = {}): {
   };
 
   const emitter = new EventEmitter2();
-  const dataSource = { query: jest.fn() };
+  const manager = { upsert: jest.fn() };
+  const dataSource = {
+    query: jest.fn(),
+    getRepository: () => manager,
+    transaction: (write: (manager: { upsert: jest.Mock }) => Promise<void>) => write(manager),
+  };
   const leaderboardService = { recordRoundResult: jest.fn() };
 
   // Build the service by hand to avoid the full NestJS DI stack
@@ -158,12 +163,29 @@ describe('IndexerService event routing', () => {
       type: 'RoundStarted',
       transactionHash: 'tx4',
       eventIndex: 0,
-      data: { roundId: '4', playerIds: ['p1', 'p2'] },
+      data: { roundId: '4', start_time: 1710000000, playerIds: ['p1', 'p2'] },
     });
 
     const payload: RoundStartedEvent = spy.mock.calls[0][0];
+    expect(payload.timestamp).toEqual(new Date(1710000000000));
     expect(payload.roundId).toBe('4');
     expect(payload.playerIds).toEqual(['p1', 'p2']);
+  });
+
+  it('writes both winners and the remaining score in one transaction', async () => {
+    const manager = { upsert: jest.fn() };
+    const transaction = jest.spyOn(service['dataSource'], 'transaction');
+    transaction.mockImplementation(async (work: any) => work(manager));
+    await processEvent(service, {
+      type: 'RoundCompleted',
+      data: { round_id: 4, scores: { alice: 9, bob: 9, chris: 3 }, winners: ['alice', 'bob'] },
+    });
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(manager.upsert.mock.calls[1][1]).toEqual([
+      { roundId: '4', player: 'alice', points: 9, won: true },
+      { roundId: '4', player: 'bob', points: 9, won: true },
+      { roundId: '4', player: 'chris', points: 3, won: false },
+    ]);
   });
 
   it('emits round.completed for RoundCompleted with mapped player results', async () => {

@@ -3,6 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { DataSource } from 'typeorm';
+import { ChainRound, ChainRoundResult } from '../entities/indexer-state.entity';
 import { scValToNative } from '@stellar/stellar-sdk';
 import { LeaderboardService } from '../../leaderboard/providers/leaderboard.service';
 // LF-340: the indexer derives Wager rows from escrow contract events.
@@ -343,11 +344,18 @@ export class IndexerService implements OnModuleInit {
   }
 
   private async handleRoundStarted(event: any): Promise<void> {
-    // TODO: Update rounds.status = 'started'
+    const roundId = String(event.data.roundId ?? event.data.round_id);
+    const timestamp = event.data.start_time == null
+      ? new Date(event.ledgerClosedAt)
+      : new Date(Number(event.data.start_time) * 1000);
+    await this.dataSource.getRepository(ChainRound).upsert(
+      { roundId, status: 'started', startedAt: timestamp },
+      ['roundId'],
+    );
     const payload: RoundStartedEvent = {
-      roundId: event.data.roundId,
+      roundId,
       playerIds: event.data.playerIds ?? [],
-      timestamp: new Date(),
+      timestamp,
     };
     this.eventEmitter.emit(IndexerDomainEvents.ROUND_STARTED, payload);
   }
@@ -362,8 +370,14 @@ export class IndexerService implements OnModuleInit {
   }
 
   private async handleRoundCompleted(event: any): Promise<void> {
-    // TODO: Update rounds, compute scores, insert into results
-    const rawResults: any[] = event.data.results ?? [];
+    const roundId = String(event.data.roundId ?? event.data.round_id);
+    const winners = new Set<string>(event.data.winners);
+    const rawResults: any[] = event.data.results ??
+      Object.entries(event.data.scores).map(([playerId, score]) => ({
+        playerId,
+        score: Number(score),
+        won: winners.has(playerId),
+      }));
     const results: RoundCompletedPlayerResult[] = rawResults.map((result) => {
       const placement: number | null = result.placement ?? result.rank ?? null;
       return {
@@ -374,8 +388,24 @@ export class IndexerService implements OnModuleInit {
       };
     });
 
+    await this.dataSource.transaction(async (manager) => {
+      await manager.upsert(ChainRound, { roundId, status: 'completed' }, ['roundId']);
+      if (results.length) {
+        await manager.upsert(
+          ChainRoundResult,
+          results.map(({ playerId, won, score }) => ({
+            roundId,
+            player: playerId,
+            won,
+            points: score,
+          })),
+          ['roundId', 'player'],
+        );
+      }
+    });
+
     const payload: RoundCompletedEvent = {
-      roundId: event.data.roundId,
+      roundId,
       results,
     };
     this.eventEmitter.emit(IndexerDomainEvents.ROUND_COMPLETED, payload);

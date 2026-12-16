@@ -2,6 +2,17 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import MultiplayerPage from './page';
 import type { OpenRound } from '@/hooks/use-open-rounds';
 
+jest.mock('@/lib/stellar/client', () => ({ generateInviteCode: jest.fn() }));
+
+jest.mock('@/services/api', () => ({ get: jest.fn().mockResolvedValue({}) }));
+
+jest.mock('next-intl', () => ({
+  useTranslations: () => (key: string) =>
+    jest.requireActual('../../../messages/en.json').lobby[key],
+}));
+
+const mockGetRound = jest.fn();
+const mockGetRoundPlayers = jest.fn();
 const mockPush = jest.fn();
 const mockCreateRound = jest.fn();
 const mockJoinRound = jest.fn();
@@ -17,6 +28,8 @@ jest.mock('next/navigation', () => ({
 jest.mock('@/lib/stellar/hooks/use-stellar', () => ({
   useStellar: () => ({
     systemCalls: {
+      getRound: mockGetRound,
+      getRoundPlayers: mockGetRoundPlayers,
       createRound: mockCreateRound,
       joinRound: mockJoinRound,
       cancelRound: mockCancelRound,
@@ -68,6 +81,8 @@ const setOpenRounds = (rounds: OpenRound[]) => {
 describe('MultiplayerLobbyPage', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockGetRound.mockResolvedValue(makeEntry(1).round);
+    mockGetRoundPlayers.mockResolvedValue([]);
     mockCreateRound.mockResolvedValue(BigInt(42));
     mockJoinRound.mockResolvedValue(undefined);
     mockCancelRound.mockResolvedValue(undefined);
@@ -90,6 +105,66 @@ describe('MultiplayerLobbyPage', () => {
     ).toBeInTheDocument();
   });
 
+  const enterRound = (value: string) =>
+    fireEvent.change(screen.getByLabelText('Round ID'), { target: { value } });
+  const join = () =>
+    fireEvent.click(screen.getByRole('button', { name: /^join round$/i }));
+
+  it.each(['1.5', '-1', '18446744073709551616'])(
+    'rejects %s before wallet interaction',
+    (value) => {
+      render(<MultiplayerPage />);
+      enterRound(value);
+      join();
+      expect(screen.getByLabelText('Round ID')).toHaveAccessibleDescription(
+        /whole number/i,
+      );
+      expect(mockGetRound).not.toHaveBeenCalled();
+      expect(mockJoinRound).not.toHaveBeenCalled();
+      expect(mockConnect).not.toHaveBeenCalled();
+    },
+  );
+
+  it('retries an interrupted lookup with the exact ID and original invitation', async () => {
+    mockGetRound.mockRejectedValueOnce(new Error('RPC interrupted'));
+    render(<MultiplayerPage />);
+    enterRound('9007199254740993');
+    fireEvent.change(screen.getByLabelText('Invite code'), {
+      target: { value: 'private/code' },
+    });
+    join();
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'RPC interrupted',
+    );
+    expect(mockJoinRound).not.toHaveBeenCalled();
+    join();
+    await waitFor(() =>
+      expect(mockPush).toHaveBeenCalledWith(
+        '/multiplayer/9007199254740993#invite=private%2Fcode',
+      ),
+    );
+    expect(mockJoinRound).toHaveBeenCalledWith(
+      BigInt('9007199254740993'),
+      'private/code',
+    );
+  });
+
+  it('lets a visitor choose another room when the last slot is taken', async () => {
+    render(<MultiplayerPage />);
+    enterRound('1');
+    mockJoinRound.mockRejectedValueOnce(new Error('Error(Contract, #21)'));
+    join();
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      /full.*choose another room/i,
+    );
+    expect(mockPush).not.toHaveBeenCalled();
+    enterRound('2');
+    join();
+    await waitFor(() =>
+      expect(mockPush).toHaveBeenCalledWith('/multiplayer/2'),
+    );
+  });
+
   it('lists open rounds with genre, players and age', () => {
     render(<MultiplayerPage />);
 
@@ -103,14 +178,16 @@ describe('MultiplayerLobbyPage', () => {
 
     fireEvent.click(screen.getByRole('button', { name: /^join$/i }));
 
+    await waitFor(() => expect(mockJoinRound).toHaveBeenCalledWith(BigInt(1)));
     await waitFor(() =>
-      expect(mockJoinRound).toHaveBeenCalledWith(BigInt(1)),
+      expect(mockPush).toHaveBeenCalledWith('/multiplayer/1'),
     );
-    await waitFor(() => expect(mockPush).toHaveBeenCalledWith('/multiplayer/1'));
   });
 
   it('offers Cancel for your own lobbies and calls cancel_round', async () => {
-    setOpenRounds([makeEntry(1, { round: { ...makeEntry(1).round, admin: 'GCREATOR' } })]);
+    setOpenRounds([
+      makeEntry(1, { round: { ...makeEntry(1).round, admin: 'GCREATOR' } }),
+    ]);
 
     render(<MultiplayerPage />);
 

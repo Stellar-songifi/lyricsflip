@@ -9,6 +9,12 @@ import {
 import { User } from '../../user/user.entity';
 import { GameSession } from '../../game-session/game-session.entity';
 
+export interface PendingPairing {
+  round: number;
+  stage?: string;
+  participantIds: string[];
+  scheduled?: boolean;
+  matchId?: string;
 export interface BracketSlot {
   slot: number;
   seed: number | null;
@@ -69,6 +75,14 @@ export class Tournament {
   @OneToMany(() => GameSession, (gameSession) => gameSession.tournament)
   matches: GameSession[];
 
+  @Column('json', { nullable: true })
+  pendingPairings: PendingPairing[] | null;
+
+  @Column('int', { nullable: true })
+  currentRound: number | null;
+
+  @Column('boolean', { default: false })
+  schedulingPending: boolean;
   /**
    * Builds a deterministic single-elimination bracket for the given entrants.
    *

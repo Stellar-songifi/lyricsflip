@@ -39,6 +39,71 @@ fn setup<'a>() -> (Env, LyricsFlipNFTClient<'a>, Address, Address) {
     (env, client, owner, minter)
 }
 
+fn assert_populated_state_preserved(
+    env: &Env,
+    contract: &Address,
+    token_ids: &[u128; 4],
+    owners: &[Address; 4],
+    kinds: &[u32; 4],
+    name: &String,
+    symbol: &String,
+    base_uri: &String,
+    holders: &[Address; 2],
+    balances: &[u32; 2],
+) {
+    env.as_contract(contract, || {
+        assert_eq!(
+            env.storage()
+                .instance()
+                .get::<_, u128>(&crate::DataKey::TokenCount),
+            Some(token_ids.len() as u128)
+        );
+        assert_eq!(
+            env.storage()
+                .instance()
+                .get::<_, String>(&crate::DataKey::TokenName),
+            Some(name.clone())
+        );
+        assert_eq!(
+            env.storage()
+                .instance()
+                .get::<_, String>(&crate::DataKey::TokenSymbol),
+            Some(symbol.clone())
+        );
+        assert_eq!(
+            env.storage()
+                .instance()
+                .get::<_, String>(&crate::DataKey::BaseUri),
+            Some(base_uri.clone())
+        );
+        for i in 0..token_ids.len() {
+            let token_id = token_ids[i];
+            assert_eq!(
+                env.storage()
+                    .persistent()
+                    .get::<_, Address>(&crate::DataKey::TokenOwner(token_id)),
+                Some(owners[i].clone()),
+                "token {token_id} must resolve to its original holder"
+            );
+            assert_eq!(
+                env.storage()
+                    .persistent()
+                    .get::<_, u32>(&crate::DataKey::TokenKind(token_id)),
+                Some(kinds[i]),
+                "token {token_id} kind metadata must be preserved"
+            );
+        }
+        for i in 0..holders.len() {
+            assert_eq!(
+                env.storage()
+                    .persistent()
+                    .get::<_, u32>(&crate::DataKey::Balance(holders[i].clone())),
+                Some(balances[i])
+            );
+        }
+    });
+}
+
 // ---------------------------------------------------------------------------
 // Original minting & ownership tests (updated for new `kind` parameter)
 // ---------------------------------------------------------------------------
@@ -75,6 +140,29 @@ fn token_ids_increment_across_mints() {
     assert_eq!(second, 2);
     assert_eq!(client.owner_of(&first), recipient_a);
     assert_eq!(client.owner_of(&second), recipient_b);
+}
+
+#[test]
+fn minting_same_milestone_twice_is_idempotent() {
+    let (env, client, _owner, minter) = setup();
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+
+    let first = client.mint(&minter, &alice, &1u32);
+    let repeated = client.mint(&minter, &alice, &1u32);
+
+    assert_eq!(first, repeated, "repeat delivery returns the same badge");
+    assert_eq!(client.token_count(), 1);
+    assert_eq!(client.balance(&alice), 1);
+    assert_eq!(client.owner_of(&first), alice);
+    assert_eq!(client.token_kind(&first), 1u32);
+    assert_eq!(client.tokens_of_owner(&alice, &0, &50).len(), 1);
+
+    // A different milestone for the same holder, or the same milestone for
+    // another holder, still issues a distinct badge.
+    assert_eq!(client.mint(&minter, &alice, &2u32), 2);
+    assert_eq!(client.mint(&minter, &bob, &1u32), 3);
+    assert_eq!(client.token_count(), 3);
 }
 
 #[test]
@@ -158,7 +246,42 @@ fn mint_stores_kind_and_token_kind_view_returns_it() {
 fn token_kind_for_unminted_token_fails() {
     let (_env, client, _owner, _minter) = setup();
     let result = client.try_token_kind(&999u128);
-    assert!(result.is_err(), "token_kind on unminted token should fail");
+    assert_eq!(
+        result,
+        Err(Ok(Error::TokenDoesNotExist.into())),
+        "token_kind on unminted token should fail consistently"
+    );
+}
+
+#[test]
+fn token_metadata_distinguishes_missing_token_from_missing_metadata() {
+    let (env, client, _owner, minter) = setup();
+    let holder = Address::generate(&env);
+
+    // An unissued ID returns the same absent-token error across metadata views.
+    assert_eq!(
+        client.try_token_metadata(&1u128),
+        Err(Ok(Error::TokenDoesNotExist))
+    );
+    assert_eq!(
+        client.try_token_kind(&1u128),
+        Err(Ok(Error::TokenDoesNotExist.into()))
+    );
+    assert_eq!(
+        client.try_token_uri(&1u128),
+        Err(Ok(Error::TokenDoesNotExist.into()))
+    );
+
+    let token_id = client.mint(&minter, &holder, &2u32);
+    assert_eq!(client.token_metadata(&token_id), Some(2u32));
+
+    // Simulate an issued token whose recorded kind metadata is absent.
+    env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .remove(&crate::DataKey::TokenKind(token_id));
+    });
+    assert_eq!(client.token_metadata(&token_id), None);
 }
 
 #[test]
@@ -347,9 +470,9 @@ fn tokens_of_owner_pagination_works() {
     let (env, client, _owner, minter) = setup();
     let alice = Address::generate(&env);
 
-    // Mint 5 tokens to alice
-    for _ in 0..5u32 {
-        client.mint(&minter, &alice, &0u32);
+    // Mint 5 distinct milestones to alice
+    for kind in 0..5u32 {
+        client.mint(&minter, &alice, &kind);
     }
 
     // Page 1: start=0, limit=2
@@ -374,9 +497,9 @@ fn tokens_of_owner_limit_is_clamped_to_max_page() {
     let (env, client, _owner, minter) = setup();
     let alice = Address::generate(&env);
 
-    // Mint 3 tokens
-    for _ in 0..3u32 {
-        client.mint(&minter, &alice, &0u32);
+    // Mint 3 distinct milestones
+    for kind in 0..3u32 {
+        client.mint(&minter, &alice, &kind);
     }
 
     // Even with a huge limit, we only get 3 (the actual count)
@@ -519,6 +642,83 @@ fn upgrade_keeps_state_and_changes_version() {
     );
 }
 
+#[test]
+fn upgrade_preserves_populated_ownership_and_metadata() {
+    let (env, client, owner, minter) = setup();
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+
+    let token_ids = [
+        client.mint(&minter, &alice, &0u32),
+        client.mint(&minter, &alice, &1u32),
+        client.mint(&minter, &bob, &0u32),
+        client.mint(&minter, &bob, &2u32),
+    ];
+    let owners_before = [
+        client.owner_of(&token_ids[0]),
+        client.owner_of(&token_ids[1]),
+        client.owner_of(&token_ids[2]),
+        client.owner_of(&token_ids[3]),
+    ];
+    let kinds_before = [
+        client.token_kind(&token_ids[0]),
+        client.token_kind(&token_ids[1]),
+        client.token_kind(&token_ids[2]),
+        client.token_kind(&token_ids[3]),
+    ];
+    assert_eq!(owners_before, [alice.clone(), alice.clone(), bob.clone(), bob.clone()]);
+    assert_eq!(kinds_before, [0u32, 1u32, 0u32, 2u32]);
+
+    let name_before = client.name();
+    let symbol_before = client.symbol();
+    let base_uri_before = client.base_uri();
+    let holders = [alice.clone(), bob.clone()];
+    let balances_before = [client.balance(&alice), client.balance(&bob)];
+    assert_eq!(balances_before, [2u32, 2u32]);
+
+    // Model a legacy v1 deployment with populated reward state.
+    env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .remove(&crate::DataKey::SchemaVersion);
+    });
+    assert_eq!(client.schema_version(), 1);
+
+    let hash = env
+        .deployer()
+        .upload_contract_wasm(include_bytes!("../../../fixtures/upgrade_v2.wasm").as_slice());
+    client.upgrade(&owner, &hash);
+    assert_eq!(client.version(), 2);
+    assert_eq!(client.schema_version(), 1);
+    assert_populated_state_preserved(
+        &env,
+        &client.address,
+        &token_ids,
+        &owners_before,
+        &kinds_before,
+        &name_before,
+        &symbol_before,
+        &base_uri_before,
+        &holders,
+        &balances_before,
+    );
+
+    client.migrate(&owner);
+    assert_eq!(client.schema_version(), 2);
+    assert_populated_state_preserved(
+        &env,
+        &client.address,
+        &token_ids,
+        &owners_before,
+        &kinds_before,
+        &name_before,
+        &symbol_before,
+        &base_uri_before,
+        &holders,
+        &balances_before,
+    );
+}
+
 // ---------------------------------------------------------------------------
 // LF-172 – NFT: burn and burn_from tests
 // ---------------------------------------------------------------------------
@@ -527,8 +727,8 @@ fn upgrade_keeps_state_and_changes_version() {
 fn holder_can_burn_and_balance_is_decremented() {
     let (env, client, _owner, minter) = setup();
     let holder = Address::generate(&env);
-    let first = client.mint(&minter, &holder, &DEFAULT_KIND);
-    let second = client.mint(&minter, &holder, &DEFAULT_KIND);
+    let first = client.mint(&minter, &holder, &0u32);
+    let second = client.mint(&minter, &holder, &1u32);
 
     assert_eq!(client.balance(&holder), 2);
     client.burn(&holder, &first);

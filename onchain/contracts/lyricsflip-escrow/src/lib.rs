@@ -18,6 +18,7 @@ use soroban_sdk::{contract, contractimpl, symbol_short, token, Address, Env, Map
 
 const CONFIG: soroban_sdk::Symbol = symbol_short!("CONFIG");
 const ROUND: soroban_sdk::Symbol = symbol_short!("ROUND");
+const OUTSTANDING: soroban_sdk::Symbol = symbol_short!("OUTSTND");
 const BPS_DENOM: i128 = 10_000;
 const DEFAULT_CLAIM_DEADLINE: u64 = 90 * 24 * 60 * 60;
 const LIFETIME_THRESHOLD: u32 = 30 * 24 * 60 * 60;
@@ -199,6 +200,10 @@ impl EscrowContract {
         round.status = RoundStatus::Settled;
         round.winners = winners.clone();
         round.claim_deadline = env.ledger().timestamp() + config.claim_deadline;
+        env.storage()
+            .persistent()
+            .set(&(OUTSTANDING, round_id), &(round.pot - fee));
+        bump_outstanding(&env, round_id);
         Self::save_round(&env, &round);
         Settled {
             round_id,
@@ -269,6 +274,11 @@ impl EscrowContract {
         }
 
         let payout = Self::payout_for(&round, winner_index);
+        let outstanding = Self::outstanding_for(&env, &round) - payout;
+        env.storage()
+            .persistent()
+            .set(&(OUTSTANDING, round_id), &outstanding);
+        bump_outstanding(&env, round_id);
         round.claimed.push_back(caller.clone());
         Self::save_round(&env, &round);
         if payout > 0 {
@@ -301,17 +311,7 @@ impl EscrowContract {
             return Err(Error::ClaimDeadlinePassed);
         }
 
-        let distributable = round.pot - round.fee;
-        let mut claimed_total = 0i128;
-        for claimed in round.claimed.iter() {
-            let index = round
-                .winners
-                .iter()
-                .position(|winner| winner == claimed)
-                .ok_or(Error::NotAWinner)? as i128;
-            claimed_total += Self::payout_for(&round, index);
-        }
-        let remaining = distributable - claimed_total;
+        let remaining = Self::outstanding_for(&env, &round);
         if remaining <= 0 {
             return Err(Error::NothingToSweep);
         }
@@ -320,6 +320,10 @@ impl EscrowContract {
             &config.treasury,
             &remaining,
         );
+        env.storage()
+            .persistent()
+            .set(&(OUTSTANDING, round_id), &0i128);
+        bump_outstanding(&env, round_id);
         round.swept = true;
         Self::save_round(&env, &round);
         Swept {
@@ -377,6 +381,24 @@ impl EscrowContract {
         }
     }
 
+    fn outstanding_for(env: &Env, round: &Round) -> i128 {
+        let key = (OUTSTANDING, round.id);
+        if let Some(outstanding) = env.storage().persistent().get::<_, i128>(&key) {
+            env.storage()
+                .persistent()
+                .extend_ttl(&key, LIFETIME_THRESHOLD, BUMP_AMOUNT);
+            return outstanding;
+        }
+        let distributable = round.pot - round.fee;
+        let mut claimed_total = 0i128;
+        for claimed in round.claimed.iter() {
+            if let Some(index) = round.winners.iter().position(|winner| winner == claimed) {
+                claimed_total += Self::payout_for(round, index as i128);
+            }
+        }
+        distributable - claimed_total
+    }
+
     fn load_config(env: &Env) -> Result<Config, Error> {
         let config = env
             .storage()
@@ -413,4 +435,12 @@ fn bump_round(env: &Env, round_id: u64) {
     env.storage()
         .persistent()
         .extend_ttl(&(ROUND, round_id), LIFETIME_THRESHOLD, BUMP_AMOUNT);
+}
+
+fn bump_outstanding(env: &Env, round_id: u64) {
+    env.storage().persistent().extend_ttl(
+        &(OUTSTANDING, round_id),
+        LIFETIME_THRESHOLD,
+        BUMP_AMOUNT,
+    );
 }

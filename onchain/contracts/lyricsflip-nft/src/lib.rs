@@ -205,6 +205,9 @@ pub enum DataKey {
     Paused,
     /// LF-157: Stored storage schema version for migration hooks.
     SchemaVersion,
+    /// Binds a milestone identity `(recipient, kind)` to the token id issued
+    /// for it, so repeating a reward delivery returns the same badge.
+    MilestoneToken((Address, u32)),
 }
 
 // ---------------------------------------------------------------------------
@@ -270,6 +273,10 @@ impl LyricsFlipNFT {
     /// `token_kind(token_id)`.  `token_uri` now returns
     /// `base_uri/{kind}.json` so every badge kind points to its own metadata
     /// file.
+    ///
+    /// Minting is idempotent per `(recipient, kind)`: a repeated reward
+    /// delivery for the same achievement returns the existing token id without
+    /// creating another badge.
     pub fn mint(env: Env, caller: Address, recipient: Address, kind: u32) -> u128 {
         Self::require_not_paused(&env);
         caller.require_auth();
@@ -277,6 +284,21 @@ impl LyricsFlipNFT {
         let minter: Address = env.storage().instance().get(&DataKey::Minter).unwrap();
         if caller != minter {
             panic_with_error!(env, Error::NotMinter);
+        }
+
+        // Milestone identity is (recipient, kind): redelivering the same
+        // achievement returns the already-issued badge.
+        let milestone_key = DataKey::MilestoneToken((recipient.clone(), kind));
+        if let Some(existing_token_id) = env.storage().persistent().get::<_, u128>(&milestone_key) {
+            if env
+                .storage()
+                .persistent()
+                .has(&DataKey::TokenOwner(existing_token_id))
+            {
+                bump_persistent(&env, &milestone_key);
+                return existing_token_id;
+            }
+            env.storage().persistent().remove(&milestone_key);
         }
 
         let count: u128 = env
@@ -305,6 +327,11 @@ impl LyricsFlipNFT {
             .persistent()
             .set(&DataKey::TokenKind(token_id), &kind);
         bump_persistent(&env, &DataKey::TokenKind(token_id));
+
+        env.storage()
+            .persistent()
+            .set(&DataKey::MilestoneToken((recipient.clone(), kind)), &token_id);
+        bump_persistent(&env, &DataKey::MilestoneToken((recipient.clone(), kind)));
 
         // LF-170: add token to the recipient's owner index
         Self::index_add(&env, &recipient, token_id);
@@ -336,6 +363,25 @@ impl LyricsFlipNFT {
             .unwrap_or(0);
         bump_persistent(&env, &DataKey::TokenKind(token_id));
         kind
+    }
+
+    /// Looks up token kind metadata while distinguishing an unissued token from
+    /// a token that has no recorded metadata.
+    ///
+    /// - `Err(Error::TokenDoesNotExist)` when `token_id` was never issued.
+    /// - `Ok(None)` when the token exists but no kind metadata is stored.
+    /// - `Ok(Some(kind))` when kind metadata is present.
+    pub fn token_metadata(env: Env, token_id: u128) -> Result<Option<u32>, Error> {
+        let owner_key = DataKey::TokenOwner(token_id);
+        if !env.storage().persistent().has(&owner_key) {
+            return Err(Error::TokenDoesNotExist);
+        }
+        let kind_key = DataKey::TokenKind(token_id);
+        let kind = env.storage().persistent().get::<_, u32>(&kind_key);
+        if kind.is_some() {
+            bump_persistent(&env, &kind_key);
+        }
+        Ok(kind)
     }
 
     /// Returns the owner of a token.
@@ -775,6 +821,16 @@ impl LyricsFlipNFT {
         env.storage()
             .persistent()
             .remove(&DataKey::Approval(token_id));
+        if let Some(kind) = env
+            .storage()
+            .persistent()
+            .get::<_, u32>(&DataKey::TokenKind(token_id))
+        {
+            let milestone_key = DataKey::MilestoneToken((owner.clone(), kind));
+            if env.storage().persistent().get::<_, u128>(&milestone_key) == Some(token_id) {
+                env.storage().persistent().remove(&milestone_key);
+            }
+        }
         env.storage()
             .persistent()
             .remove(&DataKey::TokenOwner(token_id));

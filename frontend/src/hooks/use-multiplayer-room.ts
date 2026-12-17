@@ -40,13 +40,21 @@ export function useMultiplayerRoom({
   const [roundCompleted, setRoundCompleted] = useState<RoundCompletedPayload | null>(null);
   const socketRef = useRef<RoomSocket | null>(null);
   const hasConnectedRef = useRef(false);
+  const activeRoomIdRef = useRef<string>(roomId);
 
   const effectivePlayerId = playerId || playerName;
 
   useEffect(() => {
     if (!roomId) return;
 
+    // Scope all socket callbacks to the room this effect is bound to so that
+    // delayed responses from a previous room cannot mutate the new lobby (D018).
+    activeRoomIdRef.current = roomId;
+    const isActiveRoom = () => activeRoomIdRef.current === roomId;
+
     hasConnectedRef.current = false;
+    setRoomData(null);
+    setRoundCompleted(null);
 
     const socket: RoomSocket = io(WS_URL, {
       auth: token ? { token } : undefined,
@@ -57,10 +65,13 @@ export function useMultiplayerRoom({
     });
     socketRef.current = socket;
 
-    const update = (fn: (prev: RoomState) => RoomState) =>
+    const update = (fn: (prev: RoomState) => RoomState) => {
+      if (!isActiveRoom()) return;
       setRoomData((prev) => (prev ? fn(prev) : prev));
+    };
 
     socket.on('connect', () => {
+      if (!isActiveRoom()) return;
       const isReconnect = hasConnectedRef.current;
       hasConnectedRef.current = true;
       setIsConnected(true);
@@ -79,14 +90,22 @@ export function useMultiplayerRoom({
       }
     });
 
-    socket.on('disconnect', () => setIsConnected(false));
-    socket.on('connect_error', () =>
-      setError('Failed to connect to the game server'),
-    );
+    socket.on('disconnect', () => {
+      if (!isActiveRoom()) return;
+      setIsConnected(false);
+    });
+    socket.on('connect_error', () => {
+      if (!isActiveRoom()) return;
+      setError('Failed to connect to the game server');
+    });
 
     // Spec server events
-    socket.on('room:state', (state) => setRoomData(state));
+    socket.on('room:state', (state) => {
+      if (!isActiveRoom()) return;
+      setRoomData(state);
+    });
     socket.on('player:joined', (payload: PlayerJoinedPayload) => {
+      if (!isActiveRoom()) return;
       const pId = payload.playerId || payload.id || '';
       const uName = payload.username || payload.name || pId;
       const newPlayer: Player = {
@@ -108,6 +127,7 @@ export function useMultiplayerRoom({
     });
 
     socket.on('player:left', (payload) => {
+      if (!isActiveRoom()) return;
       const pId = payload.playerId;
       update((prev) => ({
         ...prev,
@@ -116,6 +136,7 @@ export function useMultiplayerRoom({
     });
 
     socket.on('player:ready', ({ playerId: readyPlayerId }) => {
+      if (!isActiveRoom()) return;
       update((prev) => ({
         ...prev,
         players: prev.players.map((p) =>
@@ -125,6 +146,7 @@ export function useMultiplayerRoom({
     });
 
     socket.on('card:next', ({ question }) => {
+      if (!isActiveRoom()) return;
       update((prev) => ({
         ...prev,
         currentCard: question,
@@ -137,6 +159,7 @@ export function useMultiplayerRoom({
     });
 
     socket.on('timer:tick', ({ remainingMs }) => {
+      if (!isActiveRoom()) return;
       const seconds = Math.max(0, Math.floor(remainingMs / 1000));
       const mins = Math.floor(seconds / 60);
       const secs = seconds % 60;
@@ -145,6 +168,7 @@ export function useMultiplayerRoom({
     });
 
     socket.on('score:update', ({ playerId: sPlayerId, score, totalScore }) => {
+      if (!isActiveRoom()) return;
       const resolvedScore = score ?? totalScore ?? 0;
       update((prev) => ({
         ...prev,
@@ -158,17 +182,23 @@ export function useMultiplayerRoom({
     });
 
     socket.on('round:completed', (payload) => {
+      if (!isActiveRoom()) return;
       setRoundCompleted(payload);
       update((prev) => ({ ...prev, status: 'completed' }));
     });
 
     socket.on('error', (err) => {
+      if (!isActiveRoom()) return;
       setError(typeof err === 'string' ? err : err.message);
     });
 
     // Legacy listeners for backwards compatibility
-    socket.on('room_data', (payload) => setRoomData(payload));
+    socket.on('room_data', (payload) => {
+      if (!isActiveRoom()) return;
+      setRoomData(payload);
+    });
     socket.on('player_joined', (payload) => {
+      if (!isActiveRoom()) return;
       const pId = payload.id || payload.playerId || '';
       const uName = payload.name || payload.username || pId;
       const newPlayer: Player = {
@@ -189,12 +219,14 @@ export function useMultiplayerRoom({
       }));
     });
     socket.on('player_left', ({ playerId: lPlayerId }) => {
+      if (!isActiveRoom()) return;
       update((prev) => ({
         ...prev,
         players: prev.players.filter((p) => (p.playerId || p.id) !== lPlayerId),
       }));
     });
     socket.on('score_update', ({ playerId: scPlayerId, score, totalScore }) => {
+      if (!isActiveRoom()) return;
       update((prev) => ({
         ...prev,
         players: prev.players.map((p) =>
@@ -203,16 +235,22 @@ export function useMultiplayerRoom({
         scores: totalScore,
       }));
     });
-    socket.on('time_update', ({ timeLeft }) =>
-      update((prev) => ({ ...prev, timeLeft })),
-    );
-    socket.on('new_lyric', ({ lyric, songOptions }) =>
-      update((prev) => ({ ...prev, currentLyric: lyric, songOptions })),
-    );
-    socket.on('room_error', ({ message }) => setError(message));
+    socket.on('time_update', ({ timeLeft }) => {
+      if (!isActiveRoom()) return;
+      update((prev) => ({ ...prev, timeLeft }));
+    });
+    socket.on('new_lyric', ({ lyric, songOptions }) => {
+      if (!isActiveRoom()) return;
+      update((prev) => ({ ...prev, currentLyric: lyric, songOptions }));
+    });
+    socket.on('room_error', ({ message }) => {
+      if (!isActiveRoom()) return;
+      setError(message);
+    });
 
     // Fallback mock data so the lobby stays usable when the backend is down.
     const fallbackTimer = setTimeout(() => {
+      if (!isActiveRoom()) return;
       setRoomData((prev) => prev ?? { ...mockRoomData, id: roomId });
       setIsConnected(true);
     }, 2000);
@@ -268,7 +306,4 @@ export function useMultiplayerRoom({
     roundCompleted,
     ready,
     submitAnswer,
-    selectSong,
-    leaveRoom,
-  };
-}
+    sel

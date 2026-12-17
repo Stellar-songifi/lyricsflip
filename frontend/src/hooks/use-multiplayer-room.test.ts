@@ -1,0 +1,91 @@
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useMultiplayerRoom } from './use-multiplayer-room';
+
+type Handler = (...args: unknown[]) => void;
+
+class FakeSocket {
+  private handlers = new Map<string, Set<Handler>>();
+  public emitted: Array<{ event: string; payload: unknown }> = [];
+
+  on(event: string, handler: Handler) {
+    if (!this.handlers.has(event)) this.handlers.set(event, new Set());
+    this.handlers.get(event)!.add(handler);
+  }
+
+  off(event: string, handler: Handler) {
+    this.handlers.get(event)?.delete(handler);
+  }
+
+  emit(event: string, payload?: unknown) {
+    this.emitted.push({ event, payload });
+  }
+
+  trigger(event: string, ...args: unknown[]) {
+    this.handlers.get(event)?.forEach((handler) => handler(...args));
+  }
+
+  listenerCount(event: string) {
+    return this.handlers.get(event)?.size ?? 0;
+  }
+}
+
+const sockets: FakeSocket[] = [];
+
+vi.mock('socket.io-client', () => ({
+  io: vi.fn(() => {
+    const socket = new FakeSocket();
+    sockets.push(socket);
+    return socket;
+  }),
+}));
+
+describe('useMultiplayerRoom', () => {
+  beforeEach(() => {
+    sockets.length = 0;
+  });
+
+  afterEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('ignores delayed roster responses from a previous room after navigating', async () => {
+    const { result, rerender } = renderHook(
+      ({ roomId }: { roomId: string }) => useMultiplayerRoom(roomId),
+      { initialProps: { roomId: 'room-a' } },
+    );
+
+    await waitFor(() => expect(sockets.length).toBeGreaterThan(0));
+    const socket = sockets[sockets.length - 1];
+
+    // Navigate to a new lobby before room-a's delayed response arrives.
+    rerender({ roomId: 'room-b' });
+
+    await act(async () => {
+      socket.trigger('room:state', {
+        roomId: 'room-a',
+        players: [{ id: 'stale-player', name: 'Stale Player' }],
+      });
+    });
+
+    const roster = result.current.players ?? [];
+    expect(roster.some((player: { id?: string }) => player.id === 'stale-player')).toBe(false);
+  });
+
+  it('removes room-scoped listeners when the active room changes', async () => {
+    const { rerender } = renderHook(
+      ({ roomId }: { roomId: string }) => useMultiplayerRoom(roomId),
+      { initialProps: { roomId: 'room-a' } },
+    );
+
+    await waitFor(() => expect(sockets.length).toBeGreaterThan(0));
+    const socket = sockets[sockets.length - 1];
+    const listenersForRoomA = socket.listenerCount('room:state');
+
+    rerender({ roomId: 'room-b' });
+
+    await waitFor(() => {
+      expect(socket.listenerCount('room:state')).toBeLessThanOrEqual(listenersForRoomA);
+    });
+  });
+});

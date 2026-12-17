@@ -81,11 +81,13 @@ export function useXlmBalance(): XlmBalanceResult {
   const onTestnet = isTestnet(networkPassphrase);
 
   const query = useQuery({
-    queryKey: ['xlm-balance', address],
+    queryKey: ['xlm-balance', networkPassphrase, address],
     enabled: !!address,
     refetchInterval: 30_000,
-    queryFn: async (): Promise<{ balance: bigint; isUnfunded: boolean }> => {
-      const res = await fetch(`${HORIZON_URL}/accounts/${address}`);
+    queryFn: async ({
+      signal,
+    }): Promise<{ balance: bigint; isUnfunded: boolean }> => {
+      const res = await fetch(`${HORIZON_URL}/accounts/${address}`, { signal });
       if (res.status === 404) {
         return { balance: BigInt(0), isUnfunded: true };
       }

@@ -17,8 +17,8 @@ import {
   type LeaderboardFilter,
 } from '@/hooks/use-leaderboard';
 import { GENRE_VALUES } from '@/lib/stellar/types';
-import { ArrowLeft, ArrowRight, Trophy } from 'lucide-react';
-import { useRouter } from 'next/navigation';
+import { ArrowLeft, ArrowRight, RefreshCw, Search, Trophy } from 'lucide-react';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useProfileStore } from '@/store/use-profile-store';
 import { useStellar } from '@/lib/stellar/hooks/use-stellar';
 
@@ -32,6 +32,31 @@ const FILTER_TABS: { label: string; value: LeaderboardFilter }[] = [
   ...GENRE_VALUES.map((g) => ({ label: g, value: g })),
 ];
 
+const VALID_FILTERS = new Set<string>(FILTER_TABS.map((t) => t.value));
+
+function parseFilterParam(value: string | null): LeaderboardFilter {
+  return value && VALID_FILTERS.has(value)
+    ? (value as LeaderboardFilter)
+    : 'global';
+}
+
+function parsePageParam(value: string | null): number {
+  const parsed = Number.parseInt(value ?? '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+}
+
+function formatRankingAge(timestamp: number | string | null | undefined, now: number): string {
+  if (timestamp == null) return 'unknown';
+  const ms = typeof timestamp === 'number' ? timestamp : Date.parse(timestamp);
+  if (!Number.isFinite(ms)) return 'unknown';
+  const seconds = Math.max(0, Math.floor((now - ms) / 1000));
+  if (seconds < 60) return `${seconds}s ago`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  return `${days}d ago`;
 /**
  * Repeatable check: page through a set of equal-score entries across a page
  * boundary and assert every player appears exactly once with no gaps or
@@ -74,12 +99,46 @@ export function checkTiedPaginationStability(
 
 export default function LeaderboardClient() {
   const router = useRouter();
-  const [filter, setFilter] = useState<LeaderboardFilter>('global');
-  const [page, setPage] = useState(1);
+  const searchParams = useSearchParams();
+
+  // Active filter and page are persisted in the URL so that opening a
+  // profile and navigating back restores the originating standings view.
+  const [filter, setFilter] = useState<LeaderboardFilter>(() =>
+    parseFilterParam(searchParams?.get('filter') ?? null),
+  );
+  const [page, setPage] = useState(() =>
+    parsePageParam(searchParams?.get('page') ?? null),
+  );
+  const [search, setSearch] = useState('');
+  const [now, setNow] = useState(() => Date.now());
 
   // Connected player address for row highlighting
   const { account } = useStellar();
   const connectedAddress = account?.address ?? null;
+
+  // Rehydrate from navigation state whenever the URL changes (e.g. back).
+  useEffect(() => {
+    if (!searchParams) return;
+    const nextFilter = parseFilterParam(searchParams.get('filter'));
+    const nextPage = parsePageParam(searchParams.get('page'));
+    setFilter((prev) => (prev === nextFilter ? prev : nextFilter));
+    setPage((prev) => (prev === nextPage ? prev : nextPage));
+  }, [searchParams]);
+
+  // Keep the URL in sync with the active standings view.
+  useEffect(() => {
+    if (!router) return;
+    const params = new URLSearchParams();
+    params.set('filter', filter);
+    params.set('page', String(page));
+    router.replace(`/leaderboard?${params.toString()}`, { scroll: false });
+  }, [filter, page, router]);
+
+  // Tick so the displayed ranking age stays fresh.
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(id);
+  }, []);
 
   // Reset to page 1 when filter changes
   const handleFilterChange = (value: LeaderboardFilter) => {
@@ -87,7 +146,14 @@ export default function LeaderboardClient() {
     setPage(1);
   };
 
-  const { data, isLoading, isError, error, isFetching } = useLeaderboard({
+  const {
+    data,
+    isLoading,
+    isError,
+    error,
+    isFetching,
+    refetch,
+  } = useLeaderboard({
     filter,
     page,
     limit: ITEMS_PER_PAGE,
@@ -117,6 +183,46 @@ export default function LeaderboardClient() {
     connectedAddress && sortedEntries.length > 0
       ? sortedEntries.find((e) => e.address === connectedAddress)
       : null;
+
+  // Rank carried from the unfiltered scoring population. The hook supplies
+  // the population rank; fall back to the row's own rank so search results
+  // always match full standings.
+  const populationRank = (entry: {
+    rank: number;
+    population_rank?: number;
+  }): number => entry.population_rank ?? entry.rank;
+
+  const snapshotTimestamp =
+    (data as { snapshot_timestamp?: number | string } | undefined)
+      ?.snapshot_timestamp ??
+    (data as { snapshotTimestamp?: number | string } | undefined)
+      ?.snapshotTimestamp ??
+    (data as { updated_at?: number | string } | undefined)?.updated_at ??
+    null;
+
+  const snapshotLedger =
+    (data as { snapshot_ledger?: number } | undefined)?.snapshot_ledger ??
+    (data as { snapshotLedger?: number } | undefined)?.snapshotLedger ??
+    null;
+
+  const rankingAge = formatRankingAge(snapshotTimestamp, now);
+
+  // Search across the current standings; ranks are carried from the
+  // unfiltered scoring population so they match the full standings.
+  const visibleEntries = useMemo(() => {
+    const entries = data?.entries ?? [];
+    const query = search.trim().toLowerCase();
+    if (!query) return entries;
+    return entries.filter((entry) => {
+      const profile = entry.address ? profiles[entry.address] : undefined;
+      const username = entry.username ?? profile?.username ?? '';
+      const address = entry.address ?? '';
+      return (
+        username.toLowerCase().includes(query) ||
+        address.toLowerCase().includes(query)
+      );
+    });
+  }, [data, search, profiles]);
 
   // Profiles keyed by wallet address. Usernames come from the backend
   // so they are shared across devices and visible to other players.
@@ -178,6 +284,40 @@ export default function LeaderboardClient() {
         ))}
       </div>
 
+      {/* Search */}
+      <div className="mb-4">
+        <label htmlFor="leaderboard-search" className="sr-only">
+          Search players
+        </label>
+        <div className="relative">
+          <Search
+            className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-gray-400"
+            aria-hidden="true"
+          />
+          <input
+            id="leaderboard-search"
+            type="search"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Search for a player…"
+            className="w-full pl-9 pr-4 py-2 text-sm border border-gray-200 rounded-lg focus-visible:ring-2 focus-visible:ring-purple-500 focus:outline-none"
+          />
+        </div>
+      </div>
+
+      {/* Freshness of the displayed ranking */}
+      {!isLoading && !isError && data && (
+        <p
+          role="status"
+          aria-live="polite"
+          aria-label={`Ranking age: ${rankingAge}`}
+          className="text-xs text-gray-500 mb-3"
+        >
+          Ranking as of {rankingAge}
+          {snapshotLedger != null ? ` (ledger ${snapshotLedger})` : ''}
+        </p>
+      )}
+
       {/* Loading skeleton */}
       {isLoading && (
         <div
@@ -196,10 +336,11 @@ export default function LeaderboardClient() {
         </div>
       )}
 
-      {/* Error state */}
+      {/* Error state — only the failed request offers a recovery action */}
       {isError && (
         <div
           role="alert"
+          data-testid="leaderboard-error"
           className="p-4 bg-red-50 border border-red-200 rounded-xl text-red-700"
         >
           <p className="font-medium">Failed to load leaderboard</p>
@@ -210,9 +351,23 @@ export default function LeaderboardClient() {
             The backend leaderboard API may not be available yet. On-chain stats
             will be exposed once the indexer (LF-089) is running.
           </p>
+          <button
+            type="button"
+            onClick={() => void refetch?.()}
+            className="mt-3 inline-flex items-center gap-1 px-3 py-1.5 text-sm font-medium text-red-700 bg-white border border-red-300 rounded-lg hover:bg-red-100 focus-visible:ring-2 focus-visible:ring-red-500"
+          >
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
+            Retry
+          </button>
         </div>
       )}
 
+      {/* Empty state — a successful response with no rows, no recovery action */}
+      {!isLoading && !isError && data?.entries.length === 0 && (
+        <div
+          data-testid="leaderboard-empty"
+          className="flex flex-col items-center justify-center py-16 text-center"
+        >
       {/* Empty state */}
       {!isLoading && !isError && sortedEntries.length === 0 && (
         <div className="flex flex-col items-center justify-center py-16 text-center">
@@ -266,15 +421,17 @@ export default function LeaderboardClient() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
+                {visibleEntries.map((entry) => {
                 {sortedEntries.map((entry) => {
                   const profile = entry.address
                     ? profiles[entry.address]
                     : undefined;
                   const username = entry.username ?? profile?.username;
                   const isMe = connectedAddress && entry.address === connectedAddress;
+                  const rank = populationRank(entry);
                   return (
                     <tr
-                      key={entry.address || entry.rank}
+                      key={entry.address || rank}
                       className={[
                         'transition-colors',
                         isMe
@@ -285,22 +442,22 @@ export default function LeaderboardClient() {
                     >
                       {/* Rank */}
                       <td className="px-4 py-3 font-bold text-gray-700">
-                        {entry.rank <= 3 ? (
+                        {rank <= 3 ? (
                           <span
                             className={[
                               'inline-flex items-center justify-center w-7 h-7 rounded-full text-white text-xs font-bold',
-                              entry.rank === 1
+                              rank === 1
                                 ? 'bg-yellow-400'
-                                : entry.rank === 2
+                                : rank === 2
                                   ? 'bg-gray-400'
                                   : 'bg-amber-600',
                             ].join(' ')}
-                            aria-label={`Rank ${entry.rank}`}
+                            aria-label={`Rank ${rank}`}
                           >
-                            {entry.rank}
+                            {rank}
                           </span>
                         ) : (
-                          <span className="text-gray-500">{entry.rank}</span>
+                          <span className="text-gray-500">{rank}</span>
                         )}
                       </td>
 
@@ -350,7 +507,12 @@ export default function LeaderboardClient() {
               className="mt-3 rounded-xl border border-purple-300 bg-purple-50 px-4 py-3 text-sm text-purple-800 flex items-center justify-between"
               aria-label="Your rank"
             >
-              <span className="font-medium">Your rank is not in the top {ITEMS_PER_PAGE} for this filter.</span>
+              <span className="font-medium">
+                Your rank is not in the top {ITEMS_PER_PAGE} for this filter.
+                {data.connected_rank != null
+                  ? ` Your rank: #${data.connected_rank}.`
+                  : ''}
+              </span>
               <span className="font-mono text-xs text-purple-600">
                 {connectedAddress.slice(0, 6)}…{connectedAddress.slice(-4)}
               </span>

@@ -18,8 +18,8 @@ import {
   LYRICSFLIP_ERRORS,
   parseContractError,
 } from './errors';
-import { useTxStore } from '@/store/tx-store';
-import { createConfig } from './stellarConfig';
+import { useTxStore } from '../../store/tx-store';
+import { createConfig } from './stellar-config';
 
 const PUBLIC_PASSPHRASE = 'Public Global Stellar Network ; September 2015';
 
@@ -175,7 +175,9 @@ export async function withManagedTx<T>(
       const { message } = parseContractError(err, errors);
       store.updateTx(txId, { status: 'failed', error: message });
       toast.error(`${label} — failed: ${message}`, { id: toastId });
-      throw err;
+      // Return the decoded cause to callers so their UI can show the same
+      // specific contract failure as the transaction toast.
+      throw Object.assign(new Error(message), { cause: err });
     }
   }
 

@@ -520,12 +520,18 @@ pub(crate) fn update_card(env: Env, caller: Address, card_id: u64, card: Card) {
     for index in Index::of(&env, &old).iter().skip(1) {
         LyricsFlip::index_remove(&env, index, *index.pos(&mut pos));
     }
+    for index in Index::filters_of(&old).iter() {
+        LyricsFlip::index_remove(&env, index, *index.pos(&mut pos));
+    }
     env.storage()
         .persistent()
         .remove(&DataKey::CardKey(LyricsFlip::card_key(&env, &old)));
 
     let card = Card { card_id, ..card };
     for index in Index::of(&env, &card).iter().skip(1) {
+        *index.pos(&mut pos) = LyricsFlip::index_push(&env, index, card_id);
+    }
+    for index in Index::filters_of(&card).iter() {
         *index.pos(&mut pos) = LyricsFlip::index_push(&env, index, card_id);
     }
     set_persistent(&env, &DataKey::CardPos(card_id), &pos);

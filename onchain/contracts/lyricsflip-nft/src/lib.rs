@@ -177,6 +177,10 @@ pub enum Error {
     InsufficientBalance = 12,
     /// The contract is paused; the requested operation is blocked.
     Paused = 13,
+    /// `base_uri` is empty, contains whitespace/control bytes, or does not
+    /// start with an accepted metadata URI scheme (`https://`, `http://`,
+    /// `ipfs://`) followed by a location.
+    InvalidBaseUri = 14,
 }
 
 #[contracttype]
@@ -248,7 +252,7 @@ impl LyricsFlipNFT {
         if env.storage().instance().has(&DataKey::Owner) {
             panic_with_error!(env, Error::AlreadyInitialized);
         }
-        Self::assert_base_uri_len(&env, &base_uri);
+        Self::assert_valid_base_uri(&env, &base_uri);
         env.storage().instance().set(&DataKey::Owner, &owner);
         env.storage().instance().set(&DataKey::Minter, &minter);
         env.storage().instance().set(&DataKey::TokenName, &name);
@@ -646,7 +650,7 @@ impl LyricsFlipNFT {
     /// Sets the base uri.
     pub fn set_base_uri(env: Env, caller: Address, base_uri: String) {
         Self::assert_owner(&env, &caller);
-        Self::assert_base_uri_len(&env, &base_uri);
+        Self::assert_valid_base_uri(&env, &base_uri);
         env.storage().instance().set(&DataKey::BaseUri, &base_uri);
     }
 
@@ -771,9 +775,44 @@ impl LyricsFlipNFT {
         }
     }
 
-    fn assert_base_uri_len(env: &Env, base_uri: &String) {
+    /// Accepted metadata URIs are non-empty, at most `MAX_BASE_URI_LEN`
+    /// bytes, contain no ASCII whitespace or control bytes, and use one of
+    /// the supported schemes (`https://`, `http://`, `ipfs://`) with a
+    /// non-empty location after it.
+    fn assert_valid_base_uri(env: &Env, base_uri: &String) {
         if base_uri.len() > MAX_BASE_URI_LEN {
             panic_with_error!(env, Error::BaseUriTooLong);
+        }
+        let bytes = base_uri.to_bytes();
+        let len = bytes.len();
+        if len == 0 {
+            panic_with_error!(env, Error::InvalidBaseUri);
+        }
+        for i in 0..len {
+            let b = bytes.get(i).unwrap();
+            if b <= 0x20 || b == 0x7F {
+                panic_with_error!(env, Error::InvalidBaseUri);
+            }
+        }
+        let prefixes: [&[u8]; 3] = [b"https://", b"http://", b"ipfs://"];
+        let mut valid = false;
+        for prefix in prefixes.iter() {
+            if len > prefix.len() as u32 {
+                let mut matches = true;
+                for (i, expected) in prefix.iter().enumerate() {
+                    if bytes.get(i as u32).unwrap() != *expected {
+                        matches = false;
+                        break;
+                    }
+                }
+                if matches {
+                    valid = true;
+                    break;
+                }
+            }
+        }
+        if !valid {
+            panic_with_error!(env, Error::InvalidBaseUri);
         }
     }
 

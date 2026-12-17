@@ -191,6 +191,7 @@ fn error_codes_are_stable() {
         (Error::NonTransferable, 11),
         (Error::InsufficientBalance, 12),
         (Error::Paused, 13),
+        (Error::InvalidBaseUri, 14),
     ];
     for (variant, code) in expected {
         assert_eq!(variant as u32, code, "{:?} was renumbered", variant);
@@ -353,6 +354,40 @@ fn owner_can_set_base_uri_and_non_owner_cannot() {
 // ---------------------------------------------------------------------------
 // LF-169 – soulbound: transfer, approve, approve_for_all all panic
 // ---------------------------------------------------------------------------
+
+#[test]
+fn invalid_metadata_uri_is_rejected_at_ingestion() {
+    let (env, client, owner, minter) = setup();
+    let recipient = Address::generate(&env);
+    let token_id = client.mint(&minter, &recipient, &0u32);
+
+    for invalid in [
+        "",
+        "   ",
+        "metadata/",
+        "ftp://example.com/metadata/",
+        "https://",
+        "ipfs://cid/has space/",
+    ] {
+        let uri = String::from_str(&env, invalid);
+        assert_eq!(
+            client.try_set_base_uri(&owner, &uri),
+            Err(Ok(Error::InvalidBaseUri.into())),
+            "invalid base URI {invalid:?} must be rejected"
+        );
+    }
+
+    // The previously stored location stays intact and still yields a
+    // non-empty metadata link for minted tokens.
+    assert_eq!(
+        client.base_uri(),
+        String::from_str(&env, "https://example.com/metadata/")
+    );
+    assert_eq!(
+        client.token_uri(&token_id),
+        String::from_str(&env, "https://example.com/metadata/0.json")
+    );
+}
 
 #[test]
 fn transfer_panics_with_non_transferable() {
@@ -565,6 +600,38 @@ fn owner_can_rotate_minter_and_old_minter_cannot_mint() {
         Err(Ok(Error::NotMinter.into()))
     );
     assert_eq!(client.mint(&new_minter, &recipient, &DEFAULT_KIND), 1);
+}
+
+#[test]
+fn minter_rotation_between_awards_keeps_issuance_continuous() {
+    let (env, client, owner, old_minter) = setup();
+    let new_minter = Address::generate(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+
+    // First award is issued by the initially configured minter.
+    let first = client.mint(&old_minter, &alice, &0u32);
+    assert_eq!(first, 1);
+
+    // Owner rotates the configured issuer between the two awards.
+    client.set_minter(&owner, &new_minter);
+    assert_eq!(client.minter(), new_minter);
+
+    // The previous issuer can no longer issue the second award.
+    assert_eq!(
+        client.try_mint(&old_minter, &bob, &1u32),
+        Err(Ok(Error::NotMinter.into()))
+    );
+
+    // The current issuer issues the second award with a continuous token id.
+    let second = client.mint(&new_minter, &bob, &1u32);
+    assert_eq!(second, 2);
+    assert_eq!(client.owner_of(&first), alice);
+    assert_eq!(client.owner_of(&second), bob);
+    assert_eq!(client.token_kind(&first), 0u32);
+    assert_eq!(client.token_kind(&second), 1u32);
+    assert_eq!(client.tokens_of_owner(&alice, &0, &50).len(), 1);
+    assert_eq!(client.tokens_of_owner(&bob, &0, &50).len(), 1);
 }
 
 #[test]

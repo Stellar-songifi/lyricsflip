@@ -122,6 +122,45 @@ fn add_card_rejects_duplicates() {
 }
 
 #[test]
+fn add_card_rejects_duplicate_with_surrounding_whitespace() {
+    let (env, client, owner) = setup();
+    let id = client.add_card(
+        &owner,
+        &sample_card(&env, Genre::Pop, "Artist A", "Title A", 1999),
+    );
+
+    for (artist, title) in [
+        ("Artist A", " Title A "),
+        (" Artist A ", "Title A"),
+        ("  artist a  ", "  TITLE A  "),
+    ] {
+        let dup = sample_card(&env, Genre::Rock, artist, title, 2005);
+        assert_eq!(
+            client.try_add_card(&owner, &dup),
+            Err(Ok(Error::DuplicateCard.into()))
+        );
+    }
+
+    let mut batch = Vec::new(&env);
+    batch.push_back(sample_card(
+        &env,
+        Genre::Rock,
+        " Artist A ",
+        " Title A ",
+        2005,
+    ));
+    assert_eq!(
+        client.try_add_cards(&owner, &batch),
+        Err(Ok(Error::DuplicateCard.into()))
+    );
+
+    assert_eq!(client.get_cards_count(), 1);
+    let stored = client.get_card(&id);
+    assert_eq!(stored.artist, String::from_str(&env, "Artist A"));
+    assert_eq!(stored.title, String::from_str(&env, "Title A"));
+}
+
+#[test]
 fn update_card_moves_indexes() {
     let (env, client, owner) = setup();
     let a = client.add_card(
@@ -204,6 +243,42 @@ fn update_card_moves_indexes() {
         &owner,
         &sample_card(&env, Genre::Pop, "Artist A", "Title A", 1999),
     );
+}
+
+#[test]
+fn update_card_moves_genre_and_filter_indexes() {
+    let (env, client, owner) = setup();
+    let original = sample_card(&env, Genre::RnB, "Artist A", "Title A", 1995);
+    let id = client.add_card(&owner, &original);
+    client.set_cards_per_round(&owner, &1);
+
+    let updated = Card {
+        genre: Genre::Pop,
+        ..sample_card(&env, Genre::Pop, "Artist A", "Title A", 1995)
+    };
+    client.update_card(&owner, &id, &updated);
+
+    assert_eq!(client.get_genre_card_count(&Genre::RnB), 0);
+    assert_eq!(client.get_genre_card_count(&Genre::Pop), 1);
+    assert_eq!(genre_ids(&client, &owner, Genre::Pop), std::vec![id]);
+
+    let old_filter = crate::RoundFilter {
+        genre: Some(Genre::RnB),
+        decade: Some(1990),
+    };
+    assert_eq!(
+        client.try_create_round_with_filter(&owner, &old_filter, &Some(2), &Vec::new(&env)),
+        Err(Ok(Error::EmptyGenreCards.into()))
+    );
+
+    let new_filter = crate::RoundFilter {
+        genre: Some(Genre::Pop),
+        decade: Some(1990),
+    };
+    let round_id = client.create_round_with_filter(&owner, &new_filter, &Some(2), &Vec::new(&env));
+    assert_eq!(client.get_round(&round_id).genre, Genre::Pop);
+    assert_eq!(client.get_round_cards(&owner, &round_id).len(), 1);
+    assert_eq!(client.get_round_cards(&owner, &round_id).get(0), Some(id));
 }
 
 #[test]

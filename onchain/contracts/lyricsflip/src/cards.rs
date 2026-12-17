@@ -78,11 +78,22 @@ pub(crate) fn ascii_lower_string(env: &Env, value: &String) -> String {
     String::from_bytes(env, &buf[..len])
 }
 
-pub(crate) fn ascii_lower_bytes(env: &Env, value: &String) -> Bytes {
+/// Canonical comparison bytes for duplicate detection: surrounding ASCII
+/// whitespace is ignored and ASCII letters are compared case-insensitively.
+fn canonical_lookup_bytes(env: &Env, value: &String) -> Bytes {
     let bytes = value.to_bytes();
+    let len = bytes.len();
+    let mut start = 0u32;
+    while start < len && bytes.get(start).unwrap().is_ascii_whitespace() {
+        start += 1;
+    }
+    let mut end = len;
+    while end > start && bytes.get(end - 1).unwrap().is_ascii_whitespace() {
+        end -= 1;
+    }
     let mut out = Bytes::new(env);
-    for b in bytes.iter() {
-        out.push_back(b.to_ascii_lowercase());
+    for i in start..end {
+        out.push_back(bytes.get(i).unwrap().to_ascii_lowercase());
     }
     out
 }
@@ -186,16 +197,16 @@ impl LyricsFlip {
         }
     }
 
-    /// Identity of a card for duplicate detection: sha256(title, 0x00, artist).
+    /// Identity of a card for duplicate detection: sha256 of the canonical
+    /// title and artist fields (trimmed and ASCII-lowercased).
     pub(crate) fn card_key(env: &Env, card: &Card) -> BytesN<32> {
-        let mut buf = ascii_lower_bytes(env, &card.title);
+        let mut buf = canonical_lookup_bytes(env, &card.title);
         buf.push_back(0);
-        buf.append(&ascii_lower_bytes(env, &card.artist));
+        buf.append(&canonical_lookup_bytes(env, &card.artist));
         env.crypto().sha256(&buf).into()
     }
 
     pub(crate) fn insert_card(env: &Env, card: Card) -> u64 {
-        Self::validate_card(env, &card);
         let key = Self::card_key(env, &card);
         if env
             .storage()
@@ -204,6 +215,7 @@ impl LyricsFlip {
         {
             panic_with_error!(env, Error::DuplicateCard);
         }
+        Self::validate_card(env, &card);
 
         let card_id: u64 = env
             .storage()
@@ -485,13 +497,6 @@ pub(crate) fn update_card(env: Env, caller: Address, card_id: u64, card: Card) {
     caller.require_auth();
     LyricsFlip::assert_admin(&env, &caller);
     let old = LyricsFlip::read_catalogue_card(&env, card_id);
-    LyricsFlip::validate_card(&env, &card);
-
-    let answer_fields_changed =
-        old.title != card.title || old.artist != card.artist || old.year != card.year;
-    if answer_fields_changed && LyricsFlip::card_has_live_round(&env, card_id) {
-        panic_with_error!(env, Error::CardInActiveRound);
-    }
 
     let new_key = LyricsFlip::card_key(&env, &card);
     if let Some(existing) = env
@@ -502,6 +507,13 @@ pub(crate) fn update_card(env: Env, caller: Address, card_id: u64, card: Card) {
         if existing != card_id {
             panic_with_error!(env, Error::DuplicateCard);
         }
+    }
+    LyricsFlip::validate_card(&env, &card);
+
+    let answer_fields_changed =
+        old.title != card.title || old.artist != card.artist || old.year != card.year;
+    if answer_fields_changed && LyricsFlip::card_has_live_round(&env, card_id) {
+        panic_with_error!(env, Error::CardInActiveRound);
     }
 
     let mut pos = LyricsFlip::read_card_pos(&env, card_id);

@@ -122,6 +122,45 @@ fn add_card_rejects_duplicates() {
 }
 
 #[test]
+fn add_card_rejects_duplicate_with_surrounding_whitespace() {
+    let (env, client, owner) = setup();
+    let id = client.add_card(
+        &owner,
+        &sample_card(&env, Genre::Pop, "Artist A", "Title A", 1999),
+    );
+
+    for (artist, title) in [
+        ("Artist A", " Title A "),
+        (" Artist A ", "Title A"),
+        ("  artist a  ", "  TITLE A  "),
+    ] {
+        let dup = sample_card(&env, Genre::Rock, artist, title, 2005);
+        assert_eq!(
+            client.try_add_card(&owner, &dup),
+            Err(Ok(Error::DuplicateCard.into()))
+        );
+    }
+
+    let mut batch = Vec::new(&env);
+    batch.push_back(sample_card(
+        &env,
+        Genre::Rock,
+        " Artist A ",
+        " Title A ",
+        2005,
+    ));
+    assert_eq!(
+        client.try_add_cards(&owner, &batch),
+        Err(Ok(Error::DuplicateCard.into()))
+    );
+
+    assert_eq!(client.get_cards_count(), 1);
+    let stored = client.get_card(&id);
+    assert_eq!(stored.artist, String::from_str(&env, "Artist A"));
+    assert_eq!(stored.title, String::from_str(&env, "Title A"));
+}
+
+#[test]
 fn update_card_moves_indexes() {
     let (env, client, owner) = setup();
     let a = client.add_card(

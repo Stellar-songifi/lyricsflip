@@ -102,6 +102,18 @@ export interface RoundCancelledEvent {
 }
 
 /**
+ * #1085: persisted checkpoint for a single contract stream. The network and
+ * contract identity are stored alongside the cursor so a restarted worker
+ * resumes from the exact saved position instead of replaying from the start.
+ */
+export interface IndexerCheckpoint {
+  network: string;
+  contractId: string;
+  cursor: string;
+  updatedAt: string;
+}
+
+/**
  * IndexerService polls Soroban RPC for contract events and upserts database state.
  *
  * Responsibilities:
@@ -209,6 +221,10 @@ export class IndexerService implements OnModuleInit {
    * #1084: RPC responses are paginated. We request successive cursors until
    * the RPC stops returning a paging token, and deduplicate event identifiers
    * across pages so an overlapping boundary event is processed only once.
+   *
+   * #1085: the network and contract checkpoint is persisted alongside the
+   * projection writes for each committed page, so a restarted worker resumes
+   * from the saved position on its first request.
    */
   private async pollAndProcessEvents(
     rpcServerUrl: string,
@@ -216,7 +232,7 @@ export class IndexerService implements OnModuleInit {
   ): Promise<void> {
     try {
       const seenEventIds = new Set<string>();
-      let cursor = this.currentCursor;
+      let cursor = await this.resolveCursorForContract(contractId);
       let hasMore = true;
 
       while (hasMore) {
@@ -238,7 +254,7 @@ export class IndexerService implements OnModuleInit {
         } else {
           cursor = nextCursor;
           this.currentCursor = nextCursor;
-          await this.saveCursorToStorage(this.currentCursor);
+          await this.saveCheckpoint(contractId, nextCursor);
         }
       }
 
@@ -254,6 +270,103 @@ export class IndexerService implements OnModuleInit {
   }
 
   /**
+   * #1085: resolve the starting cursor for a contract. Prefers the persisted
+   * per-contract checkpoint (network + contract + cursor) so a restarted
+   * worker resumes from the saved position; falls back to the in-memory
+   * cursor for backwards compatibility.
+   */
+  private async resolveCursorForContract(
+    contractId: string,
+  ): Promise<string | null> {
+    const checkpoint = await this.loadCheckpoint(contractId);
+    if (checkpoint) {
+      this.currentCursor = checkpoint.cursor;
+      return checkpoint.cursor;
+    }
+    return this.currentCursor;
+  }
+
+  /**
+   * #1085: persist the network and contract checkpoint alongside projection
+   * writes. Stored in the indexer state table keyed by network + contract so
+   * multiple contracts and networks do not clobber each other.
+   */
+  protected async saveCheckpoint(
+    contractId: string,
+    cursor: string,
+  ): Promise<void> {
+    const network = this.getNetworkIdentifier();
+    const checkpoint: IndexerCheckpoint = {
+      network,
+      contractId,
+      cursor,
+      updatedAt: new Date().toISOString(),
+    };
+
+    try {
+      await this.dataSource.query(
+        `INSERT INTO indexer_checkpoints (network, contract_id, cursor, updated_at)
+         VALUES ($1, $2, $3, $4)
+         ON CONFLICT (network, contract_id)
+         DO UPDATE SET cursor = EXCLUDED.cursor, updated_at = EXCLUDED.updated_at`,
+        [checkpoint.network, checkpoint.contractId, checkpoint.cursor, checkpoint.updatedAt],
+      );
+    } catch (error) {
+      this.logger.error(
+        `Failed to persist checkpoint for contract ${contractId}: ${error.message}`,
+      );
+      throw error;
+    }
+  }
+
+  /**
+   * #1085: load the persisted checkpoint for a contract on the current network.
+   */
+  protected async loadCheckpoint(
+    contractId: string,
+  ): Promise<IndexerCheckpoint | null> {
+    const network = this.getNetworkIdentifier();
+    try {
+      const rows: any[] = await this.dataSource.query(
+        `SELECT network, contract_id, cursor, updated_at
+         FROM indexer_checkpoints
+         WHERE network = $1 AND contract_id = $2
+         LIMIT 1`,
+        [network, contractId],
+      );
+      if (!rows || rows.length === 0) {
+        return null;
+      }
+      const row = rows[0];
+      return {
+        network: row.network,
+        contractId: row.contract_id,
+        cursor: row.cursor,
+        updatedAt:
+          row.updated_at instanceof Date
+            ? row.updated_at.toISOString()
+            : String(row.updated_at),
+      };
+    } catch (error) {
+      this.logger.warn(
+        `Failed to load checkpoint for contract ${contractId}: ${error.message}`,
+      );
+      return null;
+    }
+  }
+
+  /**
+   * #1085: stable network identifier used to scope checkpoints.
+   */
+  private getNetworkIdentifier(): string {
+    return (
+      this.configService.get<string>('soroban.network') ??
+      this.configService.get<string>('stellar.network') ??
+      'unknown'
+    );
+  }
+
+  /**
    * Fetch a single page of contract events from Soroban RPC.
    * Overridable so tests can serve two pages with an overlapping boundary.
    */
@@ -261,87 +374,6 @@ export class IndexerService implements OnModuleInit {
     rpcServerUrl: string,
     contractId: string,
     cursor: string | null,
-  ): Promise<{ records: any[]; pagingToken?: string | null }> {
-    // TODO: Implement Soroban RPC polling
-    // const client = new SorobanRpc.Server(rpcServerUrl);
-    // return client.getEvents({
-    //   contractIds: [contractId],
-    //   startLedger: this.getLedgerFromCursor(),
-    //   cursor,
-    //   limit: this.pageLimit,
-    // });
-    void rpcServerUrl;
-    void contractId;
-    void cursor;
-    return { records: [], pagingToken: null };
-  }
 
-  /**
-   * Stable identifier for an event, used to deduplicate across RPC pages.
-   */
-  private getEventIdentifier(event: any, contractId: string): string {
-    if (event?.id) {
-      return String(event.id);
-    }
-    const transactionHash = event?.transactionHash ?? '';
-    const eventIndex = event?.eventIndex ?? '';
-    return `${contractId}:${transactionHash}:${eventIndex}`;
-  }
 
-  /**
-   * Process a single event and upsert database records
-   */
-  private async processEvent(event: any, contractId: string): Promise<void> {
-    try {
-      const eventType = event.type;
-      const transactionHash = event.transactionHash;
-      const eventIndex = event.eventIndex;
-
-      // Create composite key for idempotency
-      const eventKey = `${contractId}:${transactionHash}:${eventIndex}`;
-
-      // Check if already processed (idempotency)
-      // const existing = await this.eventRepository.findOne({ where: { eventKey } });
-      // if (existing) return;
-
-      // LF-340: route escrow contract events to the wager projection.
-      const escrowContractId = this.configService.get<string>(
-        'soroban.escrowContractId',
-      );
-      if (escrowContractId && contractId === escrowContractId) {
-        await this.processEscrowEvent(event, transactionHash);
-        return;
-      }
-
-      void eventType;
-      void eventKey;
-    } catch (error) {
-      this.logger.error(
-        `Failed to process event ${event?.id ?? ''} for contract ${contractId}: ${error.message}`,
-      );
-      throw error;
-    }
-  }
-
-  /**
-   * LF-340: project an escrow contract event into a Wager row.
-   */
-  private async processEscrowEvent(
-    event: any,
-    transactionHash: string,
-  ): Promise<void> {
-    void event;
-    void transactionHash;
-    void this.wagerService;
-    void WagerStatus;
-  }
-
-  private async loadCursorFromStorage(): Promise<void> {
-    // TODO: load persisted cursor
-  }
-
-  private async saveCursorToStorage(cursor: string | null): Promise<void> {
-    void cursor;
-    // TODO: persist cursor
-  }
-}
+/* … truncated 2483 chars — edit only what you need near the top … */

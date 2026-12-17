@@ -103,6 +103,7 @@ fn error_codes_are_stable() {
         (Error::NonTransferable, 11),
         (Error::InsufficientBalance, 12),
         (Error::Paused, 13),
+        (Error::InvalidBaseUri, 14),
     ];
     for (variant, code) in expected {
         assert_eq!(variant as u32, code, "{:?} was renumbered", variant);
@@ -230,6 +231,40 @@ fn owner_can_set_base_uri_and_non_owner_cannot() {
 // ---------------------------------------------------------------------------
 // LF-169 – soulbound: transfer, approve, approve_for_all all panic
 // ---------------------------------------------------------------------------
+
+#[test]
+fn invalid_metadata_uri_is_rejected_at_ingestion() {
+    let (env, client, owner, minter) = setup();
+    let recipient = Address::generate(&env);
+    let token_id = client.mint(&minter, &recipient, &0u32);
+
+    for invalid in [
+        "",
+        "   ",
+        "metadata/",
+        "ftp://example.com/metadata/",
+        "https://",
+        "ipfs://cid/has space/",
+    ] {
+        let uri = String::from_str(&env, invalid);
+        assert_eq!(
+            client.try_set_base_uri(&owner, &uri),
+            Err(Ok(Error::InvalidBaseUri.into())),
+            "invalid base URI {invalid:?} must be rejected"
+        );
+    }
+
+    // The previously stored location stays intact and still yields a
+    // non-empty metadata link for minted tokens.
+    assert_eq!(
+        client.base_uri(),
+        String::from_str(&env, "https://example.com/metadata/")
+    );
+    assert_eq!(
+        client.token_uri(&token_id),
+        String::from_str(&env, "https://example.com/metadata/0.json")
+    );
+}
 
 #[test]
 fn transfer_panics_with_non_transferable() {

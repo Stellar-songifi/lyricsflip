@@ -566,5 +566,6 @@ Every variant is currently referenced by the contract. The ones marked
 | 8 | `NotOwner` | Caller of an owner-only function is not the owner |
 | 9 | `NotPendingOwner` | Caller of `accept_ownership` is not the pending owner |
 | 10 | `BaseUriTooLong` | `base_uri` is longer than 200 bytes |
+| 14 | `InvalidBaseUri` | `base_uri` is empty, contains whitespace/control bytes, or lacks a supported scheme (`https://`, `http://`, `ipfs://`) with a non-empty location |
 | 11 | `NonTransferable` | Achievement badges are soulbound; `transfer`, `transfer_from`, `approve`, and `approve_for_all` always panic with this code (LF-169) |
 | 11 | `InsufficientBalance` | Balance is insufficient or missing for transfer |

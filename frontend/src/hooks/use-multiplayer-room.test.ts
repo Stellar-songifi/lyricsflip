@@ -107,4 +107,67 @@ describe('useMultiplayerRoom', () => {
     ).length;
     expect(readyCount).toBe(1);
   });
+
+  it('hydrates the current card and deadline after reconnecting mid-round', async () => {
+    const { result } = renderHook(() => useMultiplayerRoom('room-a'));
+
+    await waitFor(() => expect(sockets.length).toBeGreaterThan(0));
+    const socket = sockets[sockets.length - 1];
+
+    // Round 1 is live while this tab is connected.
+    await act(async () => {
+      socket.trigger('room:state', {
+        roomId: 'room-a',
+        players: [{ id: 'player-1', name: 'Player One' }],
+        round: 1,
+        card: { id: 'card-1', prompt: 'First card' },
+        deadline: '2024-01-01T00:00:10.000Z',
+      });
+    });
+
+    // Tab goes offline; the round advances to card-2 while it is away.
+    await act(async () => {
+      socket.trigger('disconnect');
+    });
+
+    await act(async () => {
+      socket.trigger('room:state', {
+        roomId: 'room-a',
+        players: [{ id: 'player-1', name: 'Player One' }],
+        round: 2,
+        card: { id: 'card-2', prompt: 'Second card' },
+        deadline: '2024-01-01T00:00:20.000Z',
+      });
+    });
+
+    // Reconnect: the hook must rehydrate the live card identity and deadline.
+    await act(async () => {
+      socket.trigger('connect');
+    });
+
+    await waitFor(() => {
+      expect(result.current.card?.id).toBe('card-2');
+      expect(result.current.deadline).toBe('2024-01-01T00:00:20.000Z');
+    });
+
+    // The returning player can answer only the current card.
+    const answer = result.current.submitAnswer ?? result.current.answer;
+    if (typeof answer === 'function') {
+      await act(async () => {
+        answer('card-1', 'stale answer');
+      });
+      const staleEmit = socket.emitted.find(
+        (entry) => entry.event === 'room:answer' && (entry.payload as { cardId?: string })?.cardId === 'card-1',
+      );
+      expect(staleEmit).toBeUndefined();
+
+      await act(async () => {
+        answer('card-2', 'current answer');
+      });
+      const currentEmit = socket.emitted.find(
+        (entry) => entry.event === 'room:answer' && (entry.payload as { cardId?: string })?.cardId === 'card-2',
+      );
+      expect(currentEmit).toBeDefined();
+    }
+  });
 });

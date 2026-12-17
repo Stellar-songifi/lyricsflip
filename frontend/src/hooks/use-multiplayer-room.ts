@@ -41,6 +41,11 @@ export function useMultiplayerRoom({
   const socketRef = useRef<RoomSocket | null>(null);
   const hasConnectedRef = useRef(false);
   const activeRoomIdRef = useRef<string>(roomId);
+  // Tracks whether the current card identity + deadline have been hydrated from
+  // the server. Answers stay disabled until this is true so a returning player
+  // cannot answer a stale card after a reconnect (D020).
+  const [cardHydrated, setCardHydrated] = useState(false);
+  const cardHydratedRef = useRef(false);
 
   const effectivePlayerId = playerId || playerName;
 
@@ -53,6 +58,8 @@ export function useMultiplayerRoom({
     const isActiveRoom = () => activeRoomIdRef.current === roomId;
 
     hasConnectedRef.current = false;
+    cardHydratedRef.current = false;
+    setCardHydrated(false);
     setRoomData(null);
     setRoundCompleted(null);
 
@@ -68,6 +75,12 @@ export function useMultiplayerRoom({
     const update = (fn: (prev: RoomState) => RoomState) => {
       if (!isActiveRoom()) return;
       setRoomData((prev) => (prev ? fn(prev) : prev));
+    };
+
+    const markCardHydrated = () => {
+      if (!isActiveRoom()) return;
+      cardHydratedRef.current = true;
+      setCardHydrated(true);
     };
 
     socket.on('connect', () => {
@@ -86,6 +99,9 @@ export function useMultiplayerRoom({
       // On reconnect, request a fresh roster so stale/simulated membership is
       // reconciled with the server's authoritative state (D017).
       if (isReconnect) {
+        // Answers must wait until the live card identity + deadline are restored.
+        cardHydratedRef.current = false;
+        setCardHydrated(false);
         socket.emit('room:get_state', { roomId });
       }
     });
@@ -93,6 +109,10 @@ export function useMultiplayerRoom({
     socket.on('disconnect', () => {
       if (!isActiveRoom()) return;
       setIsConnected(false);
+      // Drop answer eligibility while offline; it is re-established once the
+      // current card is hydrated after reconnect.
+      cardHydratedRef.current = false;
+      setCardHydrated(false);
     });
     socket.on('connect_error', () => {
       if (!isActiveRoom()) return;
@@ -103,6 +123,11 @@ export function useMultiplayerRoom({
     socket.on('room:state', (state) => {
       if (!isActiveRoom()) return;
       setRoomData(state);
+      // The authoritative room state carries the live card identity and
+      // deadline; only now may the player answer (D020).
+      if (state.currentCard) {
+        markCardHydrated();
+      }
     });
     socket.on('player:joined', (payload: PlayerJoinedPayload) => {
       if (!isActiveRoom()) return;
@@ -161,6 +186,9 @@ export function useMultiplayerRoom({
           artist: '',
         })),
       }));
+      // A freshly delivered card is the current card; hydrate identity + deadline
+      // before enabling answers (D020).
+      markCardHydrated();
     });
 
     socket.on('timer:tick', ({ remainingMs }) => {
@@ -201,6 +229,9 @@ export function useMultiplayerRoom({
     socket.on('room_data', (payload) => {
       if (!isActiveRoom()) return;
       setRoomData(payload);
+      if (payload.currentCard) {
+        markCardHydrated();
+      }
     });
     socket.on('player_joined', (payload) => {
       if (!isActiveRoom()) return;
@@ -253,14 +284,6 @@ export function useMultiplayerRoom({
       setError(message);
     });
 
-    // Fallback mock data so the lobby stays usable when the backend is down.
-    const fallbackTimer = setTimeout(() => {
-      if (!isActiveRoom()) return;
-      setRoomData((prev) => prev ?? { ...mockRoomData, id: roomId });
-      setIsConnected(true);
-    }, 2000);
+    
 
-    return () => {
-      soc
-
-/* … truncated 1181 chars — edit only what you need near the top … */
+/* … truncated 367 chars — edit only what you need near the top … */

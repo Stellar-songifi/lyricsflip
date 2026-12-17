@@ -1,7 +1,7 @@
 'use client';
 
-import { useState, useCallback } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useState, useCallback, useEffect } from 'react';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { env } from '@/env';
 import { formatAmount } from '@/lib/utils';
 import { useStellar } from './use-stellar';
@@ -36,6 +36,21 @@ interface HorizonBalance {
 const toStroops = (balance: string): bigint => {
   const [whole, fraction = ''] = balance.split('.');
   return BigInt(whole + fraction.padEnd(7, '0').slice(0, 7));
+};
+
+/**
+ * Event dispatched after a confirmed stake debit so any mounted balance
+ * consumers (e.g. the balance panel) can invalidate and refetch immediately.
+ */
+export const XLM_BALANCE_INVALIDATE_EVENT = 'xlm-balance:invalidate';
+
+/**
+ * Notify balance consumers that the connected account's XLM balance changed
+ * (e.g. after a confirmed stake debit). Safe to call from non-React code.
+ */
+export const invalidateXlmBalance = (): void => {
+  if (typeof window === 'undefined') return;
+  window.dispatchEvent(new Event(XLM_BALANCE_INVALIDATE_EVENT));
 };
 
 export interface XlmBalanceResult {
@@ -73,6 +88,7 @@ export interface XlmBalanceResult {
 export function useXlmBalance(): XlmBalanceResult {
   const { account } = useStellar();
   const address = account?.address;
+  const queryClient = useQueryClient();
   const [isFunding, setIsFunding] = useState(false);
   const [fundingError, setFundingError] = useState<string | null>(null);
 
@@ -100,6 +116,23 @@ export function useXlmBalance(): XlmBalanceResult {
       return { balance, isUnfunded: false };
     },
   });
+
+  // Invalidate the balance query when a confirmed debit is signalled so the
+  // displayed amount updates without a manual refresh.
+  useEffect(() => {
+    const handleInvalidate = () => {
+      void queryClient.invalidateQueries({
+        queryKey: ['xlm-balance', networkPassphrase, address],
+      });
+    };
+    window.addEventListener(XLM_BALANCE_INVALIDATE_EVENT, handleInvalidate);
+    return () => {
+      window.removeEventListener(
+        XLM_BALANCE_INVALIDATE_EVENT,
+        handleInvalidate,
+      );
+    };
+  }, [queryClient, networkPassphrase, address]);
 
   const balance = query.data?.balance;
   const isUnfunded = query.data?.isUnfunded ?? false;

@@ -39,6 +39,71 @@ fn setup<'a>() -> (Env, LyricsFlipNFTClient<'a>, Address, Address) {
     (env, client, owner, minter)
 }
 
+fn assert_populated_state_preserved(
+    env: &Env,
+    contract: &Address,
+    token_ids: &[u128; 4],
+    owners: &[Address; 4],
+    kinds: &[u32; 4],
+    name: &String,
+    symbol: &String,
+    base_uri: &String,
+    holders: &[Address; 2],
+    balances: &[u32; 2],
+) {
+    env.as_contract(contract, || {
+        assert_eq!(
+            env.storage()
+                .instance()
+                .get::<_, u128>(&crate::DataKey::TokenCount),
+            Some(token_ids.len() as u128)
+        );
+        assert_eq!(
+            env.storage()
+                .instance()
+                .get::<_, String>(&crate::DataKey::TokenName),
+            Some(name.clone())
+        );
+        assert_eq!(
+            env.storage()
+                .instance()
+                .get::<_, String>(&crate::DataKey::TokenSymbol),
+            Some(symbol.clone())
+        );
+        assert_eq!(
+            env.storage()
+                .instance()
+                .get::<_, String>(&crate::DataKey::BaseUri),
+            Some(base_uri.clone())
+        );
+        for i in 0..token_ids.len() {
+            let token_id = token_ids[i];
+            assert_eq!(
+                env.storage()
+                    .persistent()
+                    .get::<_, Address>(&crate::DataKey::TokenOwner(token_id)),
+                Some(owners[i].clone()),
+                "token {token_id} must resolve to its original holder"
+            );
+            assert_eq!(
+                env.storage()
+                    .persistent()
+                    .get::<_, u32>(&crate::DataKey::TokenKind(token_id)),
+                Some(kinds[i]),
+                "token {token_id} kind metadata must be preserved"
+            );
+        }
+        for i in 0..holders.len() {
+            assert_eq!(
+                env.storage()
+                    .persistent()
+                    .get::<_, u32>(&crate::DataKey::Balance(holders[i].clone())),
+                Some(balances[i])
+            );
+        }
+    });
+}
+
 // ---------------------------------------------------------------------------
 // Original minting & ownership tests (updated for new `kind` parameter)
 // ---------------------------------------------------------------------------
@@ -574,6 +639,83 @@ fn upgrade_keeps_state_and_changes_version() {
     assert_eq!(
         event_count_before, event_count_after,
         "second call to migrate must be a no-op and emit no events"
+    );
+}
+
+#[test]
+fn upgrade_preserves_populated_ownership_and_metadata() {
+    let (env, client, owner, minter) = setup();
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+
+    let token_ids = [
+        client.mint(&minter, &alice, &0u32),
+        client.mint(&minter, &alice, &1u32),
+        client.mint(&minter, &bob, &0u32),
+        client.mint(&minter, &bob, &2u32),
+    ];
+    let owners_before = [
+        client.owner_of(&token_ids[0]),
+        client.owner_of(&token_ids[1]),
+        client.owner_of(&token_ids[2]),
+        client.owner_of(&token_ids[3]),
+    ];
+    let kinds_before = [
+        client.token_kind(&token_ids[0]),
+        client.token_kind(&token_ids[1]),
+        client.token_kind(&token_ids[2]),
+        client.token_kind(&token_ids[3]),
+    ];
+    assert_eq!(owners_before, [alice.clone(), alice.clone(), bob.clone(), bob.clone()]);
+    assert_eq!(kinds_before, [0u32, 1u32, 0u32, 2u32]);
+
+    let name_before = client.name();
+    let symbol_before = client.symbol();
+    let base_uri_before = client.base_uri();
+    let holders = [alice.clone(), bob.clone()];
+    let balances_before = [client.balance(&alice), client.balance(&bob)];
+    assert_eq!(balances_before, [2u32, 2u32]);
+
+    // Model a legacy v1 deployment with populated reward state.
+    env.as_contract(&client.address, || {
+        env.storage()
+            .instance()
+            .remove(&crate::DataKey::SchemaVersion);
+    });
+    assert_eq!(client.schema_version(), 1);
+
+    let hash = env
+        .deployer()
+        .upload_contract_wasm(include_bytes!("../../../fixtures/upgrade_v2.wasm").as_slice());
+    client.upgrade(&owner, &hash);
+    assert_eq!(client.version(), 2);
+    assert_eq!(client.schema_version(), 1);
+    assert_populated_state_preserved(
+        &env,
+        &client.address,
+        &token_ids,
+        &owners_before,
+        &kinds_before,
+        &name_before,
+        &symbol_before,
+        &base_uri_before,
+        &holders,
+        &balances_before,
+    );
+
+    client.migrate(&owner);
+    assert_eq!(client.schema_version(), 2);
+    assert_populated_state_preserved(
+        &env,
+        &client.address,
+        &token_ids,
+        &owners_before,
+        &kinds_before,
+        &name_before,
+        &symbol_before,
+        &base_uri_before,
+        &holders,
+        &balances_before,
     );
 }
 

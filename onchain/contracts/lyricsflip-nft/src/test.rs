@@ -480,6 +480,38 @@ fn owner_can_rotate_minter_and_old_minter_cannot_mint() {
 }
 
 #[test]
+fn minter_rotation_between_awards_keeps_issuance_continuous() {
+    let (env, client, owner, old_minter) = setup();
+    let new_minter = Address::generate(&env);
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+
+    // First award is issued by the initially configured minter.
+    let first = client.mint(&old_minter, &alice, &0u32);
+    assert_eq!(first, 1);
+
+    // Owner rotates the configured issuer between the two awards.
+    client.set_minter(&owner, &new_minter);
+    assert_eq!(client.minter(), new_minter);
+
+    // The previous issuer can no longer issue the second award.
+    assert_eq!(
+        client.try_mint(&old_minter, &bob, &1u32),
+        Err(Ok(Error::NotMinter.into()))
+    );
+
+    // The current issuer issues the second award with a continuous token id.
+    let second = client.mint(&new_minter, &bob, &1u32);
+    assert_eq!(second, 2);
+    assert_eq!(client.owner_of(&first), alice);
+    assert_eq!(client.owner_of(&second), bob);
+    assert_eq!(client.token_kind(&first), 0u32);
+    assert_eq!(client.token_kind(&second), 1u32);
+    assert_eq!(client.tokens_of_owner(&alice, &0, &50).len(), 1);
+    assert_eq!(client.tokens_of_owner(&bob, &0, &50).len(), 1);
+}
+
+#[test]
 fn ownership_transfer_is_two_step() {
     let (env, client, owner, _minter) = setup();
     let new_owner = Address::generate(&env);

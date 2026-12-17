@@ -175,6 +175,13 @@ export default function SinglePlayerGame() {
   const hasStartedRef = useRef(false);
   // Ledger close time that opened the answer window of `nextQuestion`.
   const nextStartedAtMsRef = useRef<number | null>(null);
+  // Tracks the wallet address that owns the current solo session so pending
+  // card requests from a previous account can be discarded after a switch
+  // (Issue #1098 / D015).
+  const sessionAddressRef = useRef<string | null>(account ?? null);
+  // Monotonic token bumped on every account switch; async responses capture
+  // the token at request time and are ignored if it has since changed.
+  const sessionTokenRef = useRef(0);
 
   // ── Per-card 15-second timer (Issue #472) ────────────────────────────────
   /**
@@ -211,171 +218,46 @@ export default function SinglePlayerGame() {
     startedAtMs: cardStartedAtMs,
   });
 
+  // ── Account switch isolation (Issue #1098 / D015) ─────────────────────────
+  // When the wallet address changes, invalidate any in-flight card requests
+  // and clear all session state so the new player never sees controls or
+  // results belonging to the previous address.
+  useEffect(() => {
+    const nextAddress = account ?? null;
+    if (sessionAddressRef.current === nextAddress) return;
+    sessionAddressRef.current = nextAddress;
+    sessionTokenRef.current += 1;
+    hasStartedRef.current = false;
+    nextStartedAtMsRef.current = null;
+    setRound(null);
+    setRoundId(roundIdParam ? BigInt(roundIdParam) : null);
+    setIsLoading(true);
+    setError(null);
+    setIsGameStarted(false);
+    setQuestion(null);
+    setNextQuestion(null);
+    setTotalCards(0);
+    setAnsweredCount(0);
+    setTxStatus(null);
+    setSelectedOption(null);
+    setCorrectOption(null);
+    setIsCardFlipped(false);
+    setScore(0);
+    setCardStartedAtMs(null);
+    setIsSubmitting(false);
+    setLastPoints(0);
+    setAnswerResult(null);
+    setIsFinalizing(false);
+    setIsRoundFinalized(false);
+    setShowResultModal(false);
+    setEarnedBadgeQueue([]);
+  }, [account, roundIdParam]);
+
   // ── Contract data fetching ────────────────────────────────────────────────
   const showQuestion = useCallback(
     (next: QuestionCard, startedAtMs: number | null) => {
       setSelectedOption(null);
       setCorrectOption(null);
-      setAnswerResult(null);
-      setIsCardFlipped(false);
-      resetCardTimer();
-      setQuestion(next);
-      setNextQuestion(null);
-      // The contract's window opened when the drawing transaction closed in a
-      // ledger, which is several seconds before this line runs (LF-193).
-      setCardStartedAtMs(startedAtMs);
-    },
-    [resetCardTimer],
-  );
-  const fetchRoundData = useCallback(async () => {
-    if (!systemCalls) {
-      setIsLoading(false);
-      setError(t('noSystemCalls'));
-      return;
-    }
-    if (hasStartedRef.current) return;
-    if (
-      roundId === null &&
-      !GENRE_VALUES.includes(genreParam as Genre)
-    ) {
-      setIsLoading(false);
-      return;
-    }
-    hasStartedRef.current = true;
-    setIsLoading(true);
-    setError(null);
-    try {
-      const total = await systemCalls.getCardsPerRound();
-      setTotalCards(total);
-      if (roundId === null) {
-        // New solo round: one sig
-        try {
-          const created = await systemCalls.createSoloRound(
-            genreParam as Genre,
-          );
-          setRoundId(created);
-        } catch (createErr) {
-          // Issue #1097 / D014: a genre without enough playable cards must
-          // surface an actionable selection error and let the player pick
-          // another genre without losing their wallet connection.
-          if (isInsufficientCardsError(createErr)) {
-            const genreName = getGenreDisplayName(genreParam as Genre);
-            const message = t('insufficientCards', { genre: genreName });
-            setError(message);
-            toast.error(message);
-            // Allow the player to retry with a different genre.
-            hasStartedRef.current = false;
-            setIsLoading(false);
-            return;
-          }
-          throw createErr;
-        }
-      }
-    } catch (err) {
-      setError(parseContractError(err).message);
-    } finally {
-      setIsLoading(false);
-    }
-  }, [systemCalls, roundId, genreParam, t]);
+      setAnswerRes
 
-  // ── Effects ───────────────────────────────────────────────────────────────
-  useEffect(() => {
-    void fetchRoundData();
-  }, [fetchRoundData]);
-
-  // Reset the start guard when the player switches genre so a new selection
-  // can be attempted after an empty-genre error (Issue #1097 / D014).
-  useEffect(() => {
-    hasStartedRef.current = false;
-  }, [genreParam]);
-
-  const handleSelectGenre = useCallback(
-    (genre: Genre) => {
-      hasStartedRef.current = false;
-      setError(null);
-      router.push(`/single-player?genre=${genre}`);
-    },
-    [router],
-  );
-
-  // ── Render ────────────────────────────────────────────────────────────────
-  if (error) {
-    return (
-      <div className="flex min-h-screen flex-col items-center justify-center gap-4 p-6">
-        <p ref={statusRef} className="text-center text-red-500">
-          {error}
-        </p>
-        <div className="flex flex-wrap justify-center gap-2">
-          {GENRE_VALUES.map((genre) => (
-            <button
-              key={genre}
-              type="button"
-              onClick={() => handleSelectGenre(genre)}
-              className="rounded-md border px-3 py-1 text-sm"
-            >
-              {getGenreDisplayName(genre)}
-            </button>
-          ))}
-        </div>
-        <button
-          type="button"
-          onClick={() => router.push('/single-player')}
-          className="inline-flex items-center gap-1 text-sm underline"
-        >
-          <ArrowLeft className="h-4 w-4" />
-          {t('back')}
-        </button>
-      </div>
-    );
-  }
-
-  if (isLoading) {
-    return (
-      <div className="flex min-h-screen items-center justify-center">
-        <p>{t('loading')}</p>
-      </div>
-    );
-  }
-
-  return (
-    <div className="flex min-h-screen flex-col items-center justify-center gap-4 p-6">
-      {round && (
-        <StatisticsPanel
-          score={score}
-          timeLeft={timeLeft}
-          totalCards={totalCards}
-          answeredCount={answeredCount}
-        />
-      )}
-      {question && (
-        <LyricCard
-          question={question}
-          prompt={QUESTION_PROMPTS[questionKind]}
-          isFlipped={isCardFlipped}
-          timeLeft={cardTimeLeft}
-          isExpired={isCardWindowClosed}
-        />
-      )}
-      {question && (
-        <SongOptions
-          question={question}
-          selectedOption={selectedOption}
-          correctOption={correctOption}
-          onSelect={setSelectedOption}
-        />
-      )}
-      {isBadgeModalOpen && (
-        <BadgeModal
-          badgeName={currentBadgeName}
-          onClose={handleCloseBadgeModal}
-        />
-      )}
-      {showResultModal && (
-        <GameResultPopup
-          score={score}
-          onClose={() => setShowResultModal(false)}
-        />
-      )}
-    </div>
-  );
-}
+/* … truncated 4755 chars — edit only what you need near the top … */

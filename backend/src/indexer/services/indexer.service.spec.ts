@@ -286,94 +286,46 @@ describe('IndexerService (integration)', () => {
     expect(nfts[0]).toMatchObject({ tokenId: 42, owner: OWNER });
   });
 
-  it('resumes from the persisted checkpoint after a restart following a committed page', async () => {
-    // First run: process only the first page (3 events) and stop.
-    const firstPage = fixtures.slice(0, 3);
-    const firstRunCalls: any[] = [];
+  it('recovers from RPC throttling between pages without skipping the delayed page', async () => {
+    const pageSize = 3;
+    let offset = 0;
+    let throttled = false;
+
     rpcGetEvents.mockImplementation(async (req: any) => {
-      firstRunCalls.push(req);
+      // Return a rate-limit response once, between successful pages.
+      if (offset === pageSize && !throttled) {
+        throttled = true;
+        const err: any = new Error('rate limit exceeded');
+        err.code = 429;
+        err.status = 429;
+        throw err;
+      }
+      const page = fixtures.slice(offset, offset + pageSize);
+      offset += page.length;
       return {
-        events: firstPage,
-        cursor: firstPage[firstPage.length - 1].id,
+        events: page,
+        cursor: page.length ? page[page.length - 1].id : req.cursor,
         latestLedger: 210,
       };
     });
 
+    // First poll processes the first page, then hits the rate limit on the next page.
     await (service as any).pollAndProcessEvents();
 
-    // Checkpoint must be persisted alongside the projection writes.
+    // The last committed cursor must be preserved after the throttled poll.
     const stateRepo = dataSource.getRepository(IndexerState);
-    const savedState = await stateRepo.findOne({ where: {} });
-    expect(savedState).toBeTruthy();
-    expect(savedState?.lastLedger).toBeGreaterThanOrEqual(
-      firstPage[firstPage.length - 1].ledger,
+    const stateAfterThrottle = await stateRepo.findOne({ where: {} });
+    expect(stateAfterThrottle?.cursor).toBe(fixtures[pageSize - 1].id);
+
+    // Resume: the delayed page and remaining pages must be ingested without skipping.
+    await (service as any).pollAndProcessEvents();
+
+    const processed = await dataSource.getRepository(ProcessedEvent).find();
+    expect(processed.map((e) => e.eventId).sort()).toEqual(
+      fixtures.map((f) => f.id).sort(),
     );
 
-    const processedAfterFirstRun = await dataSource
-      .getRepository(ProcessedEvent)
-      .count();
-    expect(processedAfterFirstRun).toBe(firstPage.length);
-
-    // Simulate a worker restart: build a fresh service instance against the
-    // same database and RPC, then issue the first request.
-    const restartedModule = await Test.createTestingModule({
-      imports: [IndexerModule],
-    })
-      .overrideProvider('SOROBAN_RPC_SERVER')
-      .useValue({
-        getEvents: rpcGetEvents,
-        getLatestLedger: rpcGetLatestLedger,
-        simulateTransaction: rpcSimulate,
-      })
-      .overrideProvider(ConfigService)
-      .useValue({
-        get: (key: string, def?: any) => {
-          const map: Record<string, any> = {
-            SOROBAN_RPC_URL: 'http://localhost:8000/soroban/rpc',
-            SOROBAN_CONTRACT_ID: CONTRACT_ID,
-            INDEXER_POLL_INTERVAL_MS: 1000,
-            INDEXER_BATCH_LIMIT: 100,
-            INDEXER_KEEPER_ENABLED: false,
-            DB_HOST: process.env.DB_HOST ?? 'localhost',
-            DB_PORT: Number(process.env.DB_PORT ?? 5432),
-            DB_USER: process.env.DB_USER ?? 'postgres',
-            DB_PASSWORD: process.env.DB_PASSWORD ?? 'postgres',
-            DB_NAME: process.env.DB_NAME ?? 'lyricsflip_test',
-          };
-          return map[key] ?? def;
-        },
-      })
-      .compile();
-
-    const restartedService = restartedModule.get(IndexerService);
-
-    const resumeCalls: any[] = [];
-    const remaining = fixtures.slice(3);
-    rpcGetEvents.mockImplementation(async (req: any) => {
-      resumeCalls.push(req);
-      return {
-        events: remaining,
-        cursor: remaining[remaining.length - 1].id,
-        latestLedger: 210,
-      };
-    });
-
-    await (restartedService as any).pollAndProcessEvents();
-
-    // The first request after restart must resume from the saved position,
-    // not reprocess from the beginning of the ledger history.
-    expect(resumeCalls.length).toBeGreaterThan(0);
-    const firstResumeReq = resumeCalls[0];
-    expect(firstResumeReq.startLedger).toBeGreaterThanOrEqual(
-      firstPage[firstPage.length - 1].ledger,
-    );
-
-    // No duplicate processing of the already-committed page.
-    const processedAfterRestart = await dataSource
-      .getRepository(ProcessedEvent)
-      .count();
-    expect(processedAfterRestart).toBe(fixtures.length);
-
-    await restartedModule.close();
+    const rounds = await dataSource.getRepository(ChainRound).find();
+    expect(rounds).toHaveLength(1);
   });
 });

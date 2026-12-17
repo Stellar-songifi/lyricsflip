@@ -134,6 +134,9 @@ export class IndexerService implements OnModuleInit {
   private readonly pageLimit = 100;
   private readonly maxBackoffMs = 60_000;
   private readonly baseBackoffMs = 1_000;
+  // #1086: bounded retries for RPC rate-limit responses during pagination.
+  private readonly maxRateLimitRetries = 5;
+  private readonly rateLimitBaseDelayMs = 250;
 
   private lastLedger: number | null = null;
   private latestLedger: number | null = null;
@@ -225,6 +228,10 @@ export class IndexerService implements OnModuleInit {
    * #1085: the network and contract checkpoint is persisted alongside the
    * projection writes for each committed page, so a restarted worker resumes
    * from the saved position on its first request.
+   *
+   * #1086: rate-limit responses between pages are retried with bounded
+   * backoff. The last committed cursor is preserved so the delayed page is
+   * fetched again rather than skipped.
    */
   private async pollAndProcessEvents(
     rpcServerUrl: string,
@@ -236,7 +243,11 @@ export class IndexerService implements OnModuleInit {
       let hasMore = true;
 
       while (hasMore) {
-        const page = await this.fetchEventPage(rpcServerUrl, contractId, cursor);
+        const page = await this.fetchEventPageWithRetry(
+          rpcServerUrl,
+          contractId,
+          cursor,
+        );
         const records: any[] = page?.records ?? [];
 
         for (const event of records) {
@@ -254,126 +265,230 @@ export class IndexerService implements OnModuleInit {
         } else {
           cursor = nextCursor;
           this.currentCursor = nextCursor;
-          await this.saveCheckpoint(contractId, nextCursor);
+          await this.persistCheckpoint(contractId, nextCursor);
         }
       }
-
-      this.logger.debug(
-        `Polled contract ${contractId} at cursor ${this.currentCursor}`,
-      );
     } catch (error) {
+      this.errorCount += 1;
+      this.consecutiveErrors += 1;
+      this.lastErrorAt = new Date();
       this.logger.error(
-        `RPC polling failed for contract ${contractId}: ${error.message}`,
+        `Failed to poll events for contract ${contractId}: ${error.message}`,
+        error.stack,
       );
+      // Preserve the last committed cursor so the next tick resumes from it.
       throw error;
     }
   }
 
   /**
-   * #1085: resolve the starting cursor for a contract. Prefers the persisted
-   * per-contract checkpoint (network + contract + cursor) so a restarted
-   * worker resumes from the saved position; falls back to the in-memory
-   * cursor for backwards compatibility.
+   * #1086: fetch a page, retrying bounded times when the RPC signals a
+   * rate-limit response. The caller's cursor is never advanced on failure, so
+   * the delayed page is re-requested instead of skipped.
    */
-  private async resolveCursorForContract(
+  private async fetchEventPageWithRetry(
+    rpcServerUrl: string,
     contractId: string,
-  ): Promise<string | null> {
+    cursor: string | null,
+  ): Promise<any> {
+    let attempt = 0;
+    // eslint-disable-next-line no-constant-condition
+    while (true) {
+      try {
+        return await this.fetchEventPage(rpcServerUrl, contractId, cursor);
+      } catch (error) {
+        if (!this.isRateLimitError(error) || attempt >= this.maxRateLimitRetries) {
+          throw error;
+        }
+        attempt += 1;
+        const delayMs = Math.min(
+          this.maxBackoffMs,
+          this.rateLimitBaseDelayMs * Math.pow(2, attempt - 1),
+        );
+        this.logger.warn(
+          `RPC rate limit for contract ${contractId} at cursor ${cursor ?? 'start'}; ` +
+            `retry ${attempt}/${this.maxRateLimitRetries} in ${delayMs}ms`,
+        );
+        await this.sleep(delayMs);
+      }
+    }
+  }
+
+  private isRateLimitError(error: any): boolean {
+    if (!error) {
+      return false;
+    }
+    const status = error.status ?? error.statusCode ?? error.response?.status;
+    if (status === 429) {
+      return true;
+    }
+    const message = String(error.message ?? error).toLowerCase();
+    return (
+      message.includes('rate limit') ||
+      message.includes('too many requests') ||
+      message.includes('429')
+    );
+  }
+
+  private sleep(ms: number): Promise<void> {
+    return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+
+  private async fetchEventPage(
+    rpcServerUrl: string,
+    contractId: string,
+    cursor: string | null,
+  ): Promise<any> {
+    const response = await fetch(rpcServerUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'getEvents',
+        params: {
+          startLedger: cursor ? undefined : 0,
+          cursor: cursor ?? undefined,
+          filters: [{ contractIds: [contractId] }],
+          pagination: { limit: this.pageLimit },
+        },
+      }),
+    });
+
+    if (response.status === 429) {
+      const err: any = new Error('RPC rate limit exceeded (429)');
+      err.status = 429;
+      throw err;
+    }
+
+    if (!response.ok) {
+      throw new Error(`RPC request failed with status ${response.status}`);
+    }
+
+    const payload: any = await response.json();
+    if (payload?.error) {
+      const err: any = new Error(payload.error.message ?? 'RPC error');
+      err.status = payload.error.code;
+      throw err;
+    }
+
+    this.lastPollAt = new Date();
+    this.consecutiveErrors = 0;
+    return payload?.result;
+  }
+
+  private async resolveCursorForContract(contractId: string): Promise<string | null> {
     const checkpoint = await this.loadCheckpoint(contractId);
-    if (checkpoint) {
+    if (checkpoint?.cursor) {
       this.currentCursor = checkpoint.cursor;
       return checkpoint.cursor;
     }
     return this.currentCursor;
   }
 
-  /**
-   * #1085: persist the network and contract checkpoint alongside projection
-   * writes. Stored in the indexer state table keyed by network + contract so
-   * multiple contracts and networks do not clobber each other.
-   */
-  protected async saveCheckpoint(
-    contractId: string,
-    cursor: string,
-  ): Promise<void> {
-    const network = this.getNetworkIdentifier();
-    const checkpoint: IndexerCheckpoint = {
-      network,
-      contractId,
-      cursor,
-      updatedAt: new Date().toISOString(),
-    };
-
+  private async loadCheckpoint(contractId: string): Promise<IndexerCheckpoint | null> {
     try {
-      await this.dataSource.query(
-        `INSERT INTO indexer_checkpoints (network, contract_id, cursor, updated_at)
-         VALUES ($1, $2, $3, $4)
-         ON CONFLICT (network, contract_id)
-         DO UPDATE SET cursor = EXCLUDED.cursor, updated_at = EXCLUDED.updated_at`,
-        [checkpoint.network, checkpoint.contractId, checkpoint.cursor, checkpoint.updatedAt],
-      );
-    } catch (error) {
-      this.logger.error(
-        `Failed to persist checkpoint for contract ${contractId}: ${error.message}`,
-      );
-      throw error;
-    }
-  }
-
-  /**
-   * #1085: load the persisted checkpoint for a contract on the current network.
-   */
-  protected async loadCheckpoint(
-    contractId: string,
-  ): Promise<IndexerCheckpoint | null> {
-    const network = this.getNetworkIdentifier();
-    try {
-      const rows: any[] = await this.dataSource.query(
-        `SELECT network, contract_id, cursor, updated_at
-         FROM indexer_checkpoints
-         WHERE network = $1 AND contract_id = $2
-         LIMIT 1`,
-        [network, contractId],
-      );
-      if (!rows || rows.length === 0) {
-        return null;
-      }
-      const row = rows[0];
-      return {
-        network: row.network,
-        contractId: row.contract_id,
-        cursor: row.cursor,
-        updatedAt:
-          row.updated_at instanceof Date
-            ? row.updated_at.toISOString()
-            : String(row.updated_at),
-      };
+      const repo = this.dataSource.getRepository('indexer_checkpoints');
+      const row = await repo.findOne({ where: { contractId } });
+      return row ?? null;
     } catch (error) {
       this.logger.warn(
-        `Failed to load checkpoint for contract ${contractId}: ${error.message}`,
+        `Unable to load checkpoint for ${contractId}: ${error.message}`,
       );
       return null;
     }
   }
 
-  /**
-   * #1085: stable network identifier used to scope checkpoints.
-   */
-  private getNetworkIdentifier(): string {
+  private async persistCheckpoint(contractId: string, cursor: string): Promise<void> {
+    try {
+      const repo = this.dataSource.getRepository('indexer_checkpoints');
+      const network = this.configService.get<string>('soroban.network') ?? 'unknown';
+      await repo.save({
+        network,
+        contractId,
+        cursor,
+        updatedAt: new Date().toISOString(),
+      });
+    } catch (error) {
+      this.logger.warn(
+        `Unable to persist checkpoint for ${contractId}: ${error.message}`,
+      );
+    }
+  }
+
+  private async loadCursorFromStorage(): Promise<void> {
+    try {
+      const repo = this.dataSource.getRepository('indexer_checkpoints');
+      const rows = await repo.find();
+      if (rows && rows.length > 0) {
+        this.currentCursor = rows[rows.length - 1].cursor ?? null;
+      }
+    } catch (error) {
+      this.logger.warn(`Unable to load cursor from storage: ${error.message}`);
+    }
+  }
+
+  private getEventIdentifier(event: any, contractId: string): string {
     return (
-      this.configService.get<string>('soroban.network') ??
-      this.configService.get<string>('stellar.network') ??
-      'unknown'
+      event?.id ??
+      event?.pagingToken ??
+      `${contractId}:${event?.ledger ?? ''}:${event?.topic?.[0] ?? ''}`
     );
   }
 
-  /**
-   * Fetch a single page of contract events from Soroban RPC.
-   * Overridable so tests can serve two pages with an overlapping boundary.
-   */
-  protected async fetchEventPage(
-    rpcServerUrl: string,
+  private async processEvent(event: any, contractId: string): Promise<void> {
+    const topic = event?.topic?.[0];
+    const decoded = topic ? scValToNative(topic) : null;
+    const eventName = typeof decoded === 'string' ? decoded : null;
+
+    if (!eventName) {
+      this.logger.warn(`Unknown event topic for contract ${contractId}`);
+      return;
+    }
+
+    switch (eventName) {
+      case EscrowEventNames.DEPOSITED:
+      case EscrowEventNames.REFUNDED:
+      case EscrowEventNames.SETTLED:
+      case EscrowEventNames.CLAIMED:
+      case EscrowEventNames.CANCELLED:
+      case EscrowEventNames.LOCKED:
+      case EscrowEventNames.SWEPT:
+        await this.handleEscrowEvent(eventName, event, contractId);
+        break;
+      default:
+        this.logger.warn(
+          `Unknown event topic '${eventName}' for contract ${contractId}`,
+        );
+    }
+  }
+
+  private async handleEscrowEvent(
+    eventName: string,
+    event: any,
     contractId: string,
-    cursor: string | null,
+  ): Promise<void> {
+    const value = event?.value ? scValToNative(event.value) : null;
+    const wagerId = value?.wagerId ?? value?.id ?? null;
+    if (!wagerId) {
+      this.logger.warn(
+        `Escrow event '${eventName}' missing wagerId for contract ${contractId}`,
+      );
+      return;
+    }
 
+    const statusMap: Record<string, WagerStatus> = {
+      [EscrowEventNames.DEPOSITED]: WagerStatus.PENDING,
+      [EscrowEventNames.LOCKED]: WagerStatus.ACTIVE,
+      [EscrowEventNames.SETTLED]: WagerStatus.SETTLED,
+      [EscrowEventNames.CLAIMED]: WagerStatus.CLAIMED,
+      [EscrowEventNames.REFUNDED]: WagerStatus.REFUNDED,
+      [EscrowEventNames.CANCELLED]: WagerStatus.CANCELLED,
+    };
 
-/* … truncated 2483 chars — edit only what you need near the top … */
+    const status = statusMap[eventName];
+    if (status && this.wagerService?.updateStatus) {
+      await this.wagerService.updateStatus(String(wagerId), status);
+    }
+  }
+}

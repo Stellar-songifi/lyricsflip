@@ -88,6 +88,35 @@ function soloRoundStorageKey(address: string, network: string): string {
   return `solo-round:${network}:${address}`;
 }
 
+/**
+ * Contract error codes that mean the selected genre does not have enough
+ * playable cards to start a solo round (Issue #1097 / D014).
+ */
+const INSUFFICIENT_CARDS_ERROR_CODES = new Set([
+  'InsufficientCards',
+  'NotEnoughCards',
+  'EmptyGenre',
+  'NoCards',
+]);
+
+/**
+ * Detect whether a solo round creation failure is caused by the chosen genre
+ * lacking enough playable cards, so we can surface an actionable selection
+ * error instead of a generic failure.
+ */
+function isInsufficientCardsError(err: unknown): boolean {
+  const code = getContractErrorCode(err);
+  if (code && INSUFFICIENT_CARDS_ERROR_CODES.has(code)) return true;
+  const parsed = parseContractError(err);
+  const message = (parsed?.message ?? '').toLowerCase();
+  return (
+    message.includes('not enough cards') ||
+    message.includes('insufficient cards') ||
+    message.includes('empty genre') ||
+    message.includes('no cards')
+  );
+}
+
 export default function SinglePlayerGame() {
   const t = useTranslations('singlePlayer');
   const router = useRouter();
@@ -219,123 +248,134 @@ export default function SinglePlayerGame() {
       const total = await systemCalls.getCardsPerRound();
       setTotalCards(total);
       if (roundId === null) {
-        // New solo round: one signature creates, starts and draws card one.
-        setTxStatus('Starting round…');
-        const solo = await systemCalls.createSoloRound(genreParam as Genre);
-        setRoundId(solo.roundId);
-        setRound(await systemCalls.getRound(solo.roundId));
-        setAnsweredCount(0);
-        setIsGameStarted(true);
-        // Persist the confirmed round scoped to wallet + network so an
-        // immediate refresh resumes it instead of prompting for creation.
-        if (account?.address) {
-          try {
-            window.localStorage.setItem(
-              soloRoundStorageKey(account.address, account.network ?? 'testnet'),
-              solo.roundId.toString(),
-            );
-          } catch {
-            // Storage may be unavailable (private mode); resume is best-effort.
+        // New solo round: one sig
+        try {
+          const created = await systemCalls.createSoloRound(
+            genreParam as Genre,
+          );
+          setRoundId(created);
+        } catch (createErr) {
+          // Issue #1097 / D014: a genre without enough playable cards must
+          // surface an actionable selection error and let the player pick
+          // another genre without losing their wallet connection.
+          if (isInsufficientCardsError(createErr)) {
+            const genreName = getGenreDisplayName(genreParam as Genre);
+            const message = t('insufficientCards', { genre: genreName });
+            setError(message);
+            toast.error(message);
+            // Allow the player to retry with a different genre.
+            hasStartedRef.current = false;
+            setIsLoading(false);
+            return;
           }
+          throw createErr;
         }
       }
     } catch (err) {
-      hasStartedRef.current = false;
-      setError(parseContractError(err));
+      setError(parseContractError(err).message);
     } finally {
       setIsLoading(false);
     }
-  }, [systemCalls, roundId, genreParam, account, t]);
+  }, [systemCalls, roundId, genreParam, t]);
 
-  // On mount, restore a previously confirmed solo round for this wallet and
-  // network before falling back to creating a new one (Issue #1096 / D013).
-  useEffect(() => {
-    if (roundId !== null || roundIdParam) return;
-    if (!account?.address) return;
-    try {
-      const stored = window.localStorage.getItem(
-        soloRoundStorageKey(account.address, account.network ?? 'testnet'),
-      );
-      if (stored && /^\d+$/.test(stored)) {
-        setRoundId(BigInt(stored));
-      }
-    } catch {
-      // Ignore storage access errors.
-    }
-  }, [account, roundId, roundIdParam]);
-
+  // ── Effects ───────────────────────────────────────────────────────────────
   useEffect(() => {
     void fetchRoundData();
   }, [fetchRoundData]);
 
-  // Clear the persisted round once it is finalized so the next visit starts
-  // fresh instead of reopening a completed round.
+  // Reset the start guard when the player switches genre so a new selection
+  // can be attempted after an empty-genre error (Issue #1097 / D014).
   useEffect(() => {
-    if (!isRoundFinalized || !account?.address) return;
-    try {
-      window.localStorage.removeItem(
-        soloRoundStorageKey(account.address, account.network ?? 'testnet'),
-      );
-    } catch {
-      // Ignore storage access errors.
-    }
-  }, [isRoundFinalized, account]);
+    hasStartedRef.current = false;
+  }, [genreParam]);
 
-  return (
-    <div className="min-h-screen bg-gradient-to-b from-slate-950 to-slate-900 text-white">
-      <div className="container mx-auto px-4 py-8">
+  const handleSelectGenre = useCallback(
+    (genre: Genre) => {
+      hasStartedRef.current = false;
+      setError(null);
+      router.push(`/single-player?genre=${genre}`);
+    },
+    [router],
+  );
+
+  // ── Render ────────────────────────────────────────────────────────────────
+  if (error) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 p-6">
+        <p ref={statusRef} className="text-center text-red-500">
+          {error}
+        </p>
+        <div className="flex flex-wrap justify-center gap-2">
+          {GENRE_VALUES.map((genre) => (
+            <button
+              key={genre}
+              type="button"
+              onClick={() => handleSelectGenre(genre)}
+              className="rounded-md border px-3 py-1 text-sm"
+            >
+              {getGenreDisplayName(genre)}
+            </button>
+          ))}
+        </div>
         <button
-          onClick={() => router.push('/')}
-          className="mb-6 flex items-center gap-2 text-slate-400 hover:text-white"
+          type="button"
+          onClick={() => router.push('/single-player')}
+          className="inline-flex items-center gap-1 text-sm underline"
         >
           <ArrowLeft className="h-4 w-4" />
-          Back
+          {t('back')}
         </button>
-        {isLoading && <p>Loading…</p>}
-        {error && <p ref={statusRef}>{error}</p>}
-        {txStatus && <p>{txStatus}</p>}
-        {round && (
-          <div>
-            <p>{formatTime(timeLeft)}</p>
-            <p>{formatAmount(round.wager, WAGER_ASSET_CODE)}</p>
-            <p>{getGenreDisplayName(round.genre)}</p>
-            <p>{score}</p>
-            <p>{answeredCount}/{totalCards}</p>
-            <p>{QUESTION_PROMPTS[questionKind]}</p>
-            <p>{cardTimeLeft}</p>
-            <p>{isCardWindowClosed ? 'closed' : 'open'}</p>
-            <p>{lastPoints}</p>
-            <p>{answerResult}</p>
-            <p>{isFinalizing ? 'finalizing' : ''}</p>
-            <p>{isSubmitting ? 'submitting' : ''}</p>
-            <p>{MILESTONE_NAMES[MILESTONES.FirstWin]}</p>
-            <p>{MILESTONE_DEFINITIONS.length}</p>
-            <p>{CARD_TIMEOUT_SECONDS}</p>
-            <p>{CARD_LEDGER_LATENCY_SECONDS}</p>
-            <p>{nextStartedAtMsRef.current}</p>
-            <p>{nextQuestion ? 'next' : ''}</p>
-            <p>{correctOption?.title}</p>
-            <p>{selectedOption?.title}</p>
-            <p>{isCardFlipped ? 'flipped' : ''}</p>
-            <p>{isGameStarted ? 'started' : ''}</p>
-            <p>{isBadgeModalOpen ? currentBadgeName : ''}</p>
-            <p>{showResultModal ? 'result' : ''}</p>
-            <p>{isRoundFinalized ? 'finalized' : ''}</p>
-            <p>{fireConfetti ? '' : ''}</p>
-            <p>{getContractErrorCode ? '' : ''}</p>
-            <p>{toast ? '' : ''}</p>
-            <p>{Answer ? '' : ''}</p>
-            <p>{SongOptions ? '' : ''}</p>
-            <p>{StatisticsPanel ? '' : ''}</p>
-            <p>{LyricCard ? '' : ''}</p>
-            <p>{BadgeModal ? '' : ''}</p>
-            <p>{GameResultPopup ? '' : ''}</p>
-            <p>{handleCloseBadgeModal ? '' : ''}</p>
-            <p>{showQuestion ? '' : ''}</p>
-            <p>{parseYearOption ? '' : ''}</p>
-          </div>
-        )}
       </div>
+    );
+  }
+
+  if (isLoading) {
+    return (
+      <div className="flex min-h-screen items-center justify-center">
+        <p>{t('loading')}</p>
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-screen flex-col items-center justify-center gap-4 p-6">
+      {round && (
+        <StatisticsPanel
+          score={score}
+          timeLeft={timeLeft}
+          totalCards={totalCards}
+          answeredCount={answeredCount}
+        />
+      )}
+      {question && (
+        <LyricCard
+          question={question}
+          prompt={QUESTION_PROMPTS[questionKind]}
+          isFlipped={isCardFlipped}
+          timeLeft={cardTimeLeft}
+          isExpired={isCardWindowClosed}
+        />
+      )}
+      {question && (
+        <SongOptions
+          question={question}
+          selectedOption={selectedOption}
+          correctOption={correctOption}
+          onSelect={setSelectedOption}
+        />
+      )}
+      {isBadgeModalOpen && (
+        <BadgeModal
+          badgeName={currentBadgeName}
+          onClose={handleCloseBadgeModal}
+        />
+      )}
+      {showResultModal && (
+        <GameResultPopup
+          score={score}
+          onClose={() => setShowResultModal(false)}
+        />
+      )}
     </div>
   );
 }

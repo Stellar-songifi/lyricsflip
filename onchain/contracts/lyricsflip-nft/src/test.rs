@@ -181,7 +181,42 @@ fn mint_stores_kind_and_token_kind_view_returns_it() {
 fn token_kind_for_unminted_token_fails() {
     let (_env, client, _owner, _minter) = setup();
     let result = client.try_token_kind(&999u128);
-    assert!(result.is_err(), "token_kind on unminted token should fail");
+    assert_eq!(
+        result,
+        Err(Ok(Error::TokenDoesNotExist.into())),
+        "token_kind on unminted token should fail consistently"
+    );
+}
+
+#[test]
+fn token_metadata_distinguishes_missing_token_from_missing_metadata() {
+    let (env, client, _owner, minter) = setup();
+    let holder = Address::generate(&env);
+
+    // An unissued ID returns the same absent-token error across metadata views.
+    assert_eq!(
+        client.try_token_metadata(&1u128),
+        Err(Ok(Error::TokenDoesNotExist))
+    );
+    assert_eq!(
+        client.try_token_kind(&1u128),
+        Err(Ok(Error::TokenDoesNotExist.into()))
+    );
+    assert_eq!(
+        client.try_token_uri(&1u128),
+        Err(Ok(Error::TokenDoesNotExist.into()))
+    );
+
+    let token_id = client.mint(&minter, &holder, &2u32);
+    assert_eq!(client.token_metadata(&token_id), Some(2u32));
+
+    // Simulate an issued token whose recorded kind metadata is absent.
+    env.as_contract(&client.address, || {
+        env.storage()
+            .persistent()
+            .remove(&crate::DataKey::TokenKind(token_id));
+    });
+    assert_eq!(client.token_metadata(&token_id), None);
 }
 
 #[test]

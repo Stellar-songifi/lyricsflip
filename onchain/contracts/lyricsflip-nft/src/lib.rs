@@ -365,6 +365,25 @@ impl LyricsFlipNFT {
         kind
     }
 
+    /// Looks up token kind metadata while distinguishing an unissued token from
+    /// a token that has no recorded metadata.
+    ///
+    /// - `Err(Error::TokenDoesNotExist)` when `token_id` was never issued.
+    /// - `Ok(None)` when the token exists but no kind metadata is stored.
+    /// - `Ok(Some(kind))` when kind metadata is present.
+    pub fn token_metadata(env: Env, token_id: u128) -> Result<Option<u32>, Error> {
+        let owner_key = DataKey::TokenOwner(token_id);
+        if !env.storage().persistent().has(&owner_key) {
+            return Err(Error::TokenDoesNotExist);
+        }
+        let kind_key = DataKey::TokenKind(token_id);
+        let kind = env.storage().persistent().get::<_, u32>(&kind_key);
+        if kind.is_some() {
+            bump_persistent(&env, &kind_key);
+        }
+        Ok(kind)
+    }
+
     /// Returns the owner of a token.
     pub fn owner_of(env: Env, token_id: u128) -> Address {
         let owner: Address = env

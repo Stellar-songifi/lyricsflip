@@ -4,27 +4,167 @@ impl LyricsFlip {
     // ---- build_question_card helpers ----
 
     pub(crate) fn build_title_question(env: &Env, card: Card, cards_count: u64) -> QuestionCard {
-        let correct = card.title.clone();
+        let correct = Self::canonical_label(env, &card.title);
         Self::build_options_question(
             env,
             card,
             cards_count,
             QuestionKind::Title,
             correct,
-            |candidate: &Card| candidate.title.clone(),
+            |candidate: &Card| Self::canonical_label(env, &candidate.title),
         )
     }
 
     pub(crate) fn build_artist_question(env: &Env, card: Card, cards_count: u64) -> QuestionCard {
-        let correct = card.artist.clone();
+        let correct = Self::canonical_label(env, &card.artist);
         Self::build_options_question(
             env,
             card,
             cards_count,
             QuestionKind::Artist,
             correct,
-            |candidate: &Card| candidate.artist.clone(),
+            |candidate: &Card| Self::canonical_label(env, &candidate.artist),
         )
+    }
+
+    /// Canonical form of a display label used for deduplication: trims leading
+    /// and trailing whitespace, collapses internal whitespace runs to a single
+    /// space, case-folds ASCII letters, and applies Unicode NFC normalization
+    /// so composed and decomposed accented titles compare equal (D057, D060).
+    pub(crate) fn canonical_label(env: &Env, label: &String) -> String {
+        let raw = label.to_string();
+        let bytes = raw.as_bytes();
+        let mut out: Vec<u8> = Vec::new(env);
+        let mut pending_space = false;
+        let mut started = false;
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' || b == 0x0b || b == 0x0c {
+                if started {
+                    pending_space = true;
+                }
+                i += 1;
+                continue;
+            }
+            if pending_space {
+                out.push_back(b' ');
+                pending_space = false;
+            }
+            started = true;
+            if b >= b'A' && b <= b'Z' {
+                out.push_back(b + 32);
+            } else {
+                out.push_back(b);
+            }
+            i += 1;
+        }
+        let folded = String::from_utf8(out).unwrap_or_else(|_| String::from_str(env, ""));
+        Self::nfc_normalize(env, &folded)
+    }
+
+    /// Minimal Unicode NFC normalization for the label alphabet: folds
+    /// combining diacritical marks (U+0300..U+036F) onto their base Latin
+    /// letters so decomposed sequences such as "e" + U+0301 compare equal to
+    /// the precomposed "é" (D060). Unknown sequences are preserved verbatim.
+    pub(crate) fn nfc_normalize(env: &Env, s: &String) -> String {
+        let raw = s.to_string();
+        let bytes = raw.as_bytes();
+        let mut out: Vec<u8> = Vec::new(env);
+        let mut i = 0usize;
+        while i < bytes.len() {
+            let b = bytes[i];
+            // Decode a UTF-8 code point.
+            let (cp, len) = if b < 0x80 {
+                (b as u32, 1usize)
+            } else if b & 0xE0 == 0xC0 && i + 1 < bytes.len() {
+                ((((b & 0x1F) as u32) << 6) | ((bytes[i + 1] & 0x3F) as u32), 2usize)
+            } else if b & 0xF0 == 0xE0 && i + 2 < bytes.len() {
+                (
+                    (((b & 0x0F) as u32) << 12)
+                        | (((bytes[i + 1] & 0x3F) as u32) << 6)
+                        | ((bytes[i + 2] & 0x3F) as u32),
+                    3usize,
+                )
+            } else if b & 0xF8 == 0xF0 && i + 3 < bytes.len() {
+                (
+                    (((b & 0x07) as u32) << 18)
+                        | (((bytes[i + 1] & 0x3F) as u32) << 12)
+                        | (((bytes[i + 2] & 0x3F) as u32) << 6)
+                        | ((bytes[i + 3] & 0x3F) as u32),
+                    4usize,
+                )
+            } else {
+                (b as u32, 1usize)
+            };
+            // Combining diacritical marks: try to compose with the previous
+            // emitted ASCII base letter.
+            if cp >= 0x0300 && cp <= 0x036F {
+                if let Some(composed) = Self::compose_accent(out.last().unwrap_or(0), cp) {
+                    out.pop_back();
+                    Self::push_utf8(env, &mut out, composed);
+                    i += len;
+                    continue;
+                }
+            }
+            Self::push_utf8(env, &mut out, cp);
+            i += len;
+        }
+        String::from_utf8(out).unwrap_or_else(|_| String::from_str(env, ""))
+    }
+
+    fn compose_accent(base: u8, mark: u32) -> Option<u32> {
+        let lower = if base >= b'A' && base <= b'Z' { base + 32 } else { base };
+        let composed = match (lower, mark) {
+            (b'a', 0x0300) => 0x00E0,
+            (b'a', 0x0301) => 0x00E1,
+            (b'a', 0x0302) => 0x00E2,
+            (b'a', 0x0303) => 0x00E3,
+            (b'a', 0x0308) => 0x00E4,
+            (b'a', 0x030A) => 0x00E5,
+            (b'c', 0x0327) => 0x00E7,
+            (b'e', 0x0300) => 0x00E8,
+            (b'e', 0x0301) => 0x00E9,
+            (b'e', 0x0302) => 0x00EA,
+            (b'e', 0x0308) => 0x00EB,
+            (b'i', 0x0300) => 0x00EC,
+            (b'i', 0x0301) => 0x00ED,
+            (b'i', 0x0302) => 0x00EE,
+            (b'i', 0x0308) => 0x00EF,
+            (b'n', 0x0303) => 0x00F1,
+            (b'o', 0x0300) => 0x00F2,
+            (b'o', 0x0301) => 0x00F3,
+            (b'o', 0x0302) => 0x00F4,
+            (b'o', 0x0303) => 0x00F5,
+            (b'o', 0x0308) => 0x00F6,
+            (b'u', 0x0300) => 0x00F9,
+            (b'u', 0x0301) => 0x00FA,
+            (b'u', 0x0302) => 0x00FB,
+            (b'u', 0x0308) => 0x00FC,
+            (b'y', 0x0301) => 0x00FD,
+            (b'y', 0x0308) => 0x00FF,
+            _ => return None,
+        };
+        Some(composed)
+    }
+
+    fn push_utf8(env: &Env, out: &mut Vec<u8>, cp: u32) {
+        let _ = env;
+        if cp < 0x80 {
+            out.push_back(cp as u8);
+        } else if cp < 0x800 {
+            out.push_back((0xC0 | (cp >> 6)) as u8);
+            out.push_back((0x80 | (cp & 0x3F)) as u8);
+        } else if cp < 0x10000 {
+            out.push_back((0xE0 | (cp >> 12)) as u8);
+            out.push_back((0x80 | ((cp >> 6) & 0x3F)) as u8);
+            out.push_back((0x80 | (cp & 0x3F)) as u8);
+        } else {
+            out.push_back((0xF0 | (cp >> 18)) as u8);
+            out.push_back((0x80 | ((cp >> 12) & 0x3F)) as u8);
+            out.push_back((0x80 | ((cp >> 6) & 0x3F)) as u8);
+            out.push_back((0x80 | (cp & 0x3F)) as u8);
+        }
     }
 
     /// Builds a multiple-choice card from the correct value plus three distinct
@@ -67,10 +207,13 @@ impl LyricsFlip {
             total.div_ceil(sample)
         };
 
-        // Values already offered, normalised the way `correct` is compared, so a
-        // case variant of a used option is not counted as a second answer.
+        // Values already offered, canonicalised the way `correct` is compared,
+        // so a case, whitespace or Unicode-composition variant of a used option
+        // is not counted as a second answer (D057, D060). For artist questions
+        // this also means several tracks by the same artist cannot occupy more
+        // than one option slot (D059).
         let mut accepted: Vec<String> = Vec::new(env);
-        accepted.push_back(ascii_lower_string(env, &correct));
+        accepted.push_back(Self::canonical_label(env, &correct));
         let mut false_answers: Vec<String> = Vec::new(env);
         let mut attempt: u64 = 0;
         while false_answers.len() < 3 && attempt < max_attempts {
@@ -79,7 +222,7 @@ impl LyricsFlip {
             while false_answers.len() < 3 && seen < sample {
                 let id = candidates.get((start + seen) as u32).unwrap();
                 let value = get_value(&Self::read_card(env, id));
-                let norm_value = ascii_lower_string(env, &value);
+                let norm_value = Self::canonical_label(env, &value);
                 if !Self::contains_string(&accepted, &norm_value) {
                     accepted.push_back(norm_value);
                     false_answers.push_back(value);
@@ -93,12 +236,27 @@ impl LyricsFlip {
         }
 
         let mut options: Vec<String> = Vec::new(env);
-        options.push_back(correct);
+        options.push_back(correct.clone());
         for answer in false_answers.iter() {
             options.push_back(answer.clone());
         }
 
         let shuffled = Self::shuffle_strings(env, options);
+
+        // D058: track the correct label through the shuffle so the stored
+        // correct index always identifies the intended label regardless of the
+        // PRNG state / ledger environment.
+        let correct_key = Self::canonical_label(env, &correct);
+        let mut correct_index: u32 = 0;
+        let mut idx: u32 = 0;
+        while idx < shuffled.len() {
+            let option = shuffled.get(idx).unwrap();
+            if Self::canonical_label(env, &option) == correct_key {
+                correct_index = idx + 1;
+                break;
+            }
+            idx += 1;
+        }
 
         QuestionCard {
             lyric: card.lyrics.clone(),
@@ -108,8 +266,81 @@ impl LyricsFlip {
             option_two: shuffled.get(1).unwrap(),
             option_three: shuffled.get(2).unwrap(),
             option_four: shuffled.get(3).unwrap(),
+            correct_index,
         }
     }
+>>>> REPLACE
+
+<<<<<<< SEARCH
+        let correct_str = Self::u64_to_string(env, card.year);
+        let mut options: Vec<String> = Vec::new(env);
+        options.push_back(correct_str);
+        for y in false_years.iter() {
+            options.push_back(y.clone());
+        }
+
+        let shuffled = Self::shuffle_strings(env, options);
+
+        QuestionCard {
+            lyric: card.lyrics.clone(),
+            timestamp: env.ledger().timestamp(),
+            kind: QuestionKind::Year,
+            option_one: shuffled.get(0).unwrap(),
+            option_two: shuffled.get(1).unwrap(),
+            option_three: shuffled.get(2).unwrap(),
+            option_four: shuffled.get(3).unwrap(),
+        }
+    }
+=======
+        let correct_str = Self::u64_to_string(env, card.year);
+        let mut options: Vec<String> = Vec::new(env);
+        options.push_back(correct_str.clone());
+        for y in false_years.iter() {
+            options.push_back(y.clone());
+        }
+
+        let shuffled = Self::shuffle_strings(env, options);
+
+        // D058: derive the correct index from the shuffled position of the
+        // intended label rather than assuming position 0.
+        let mut correct_index: u32 = 0;
+        let mut idx: u32 = 0;
+        while idx < shuffled.len() {
+            let option = shuffled.get(idx).unwrap();
+            if option == correct_str {
+                correct_index = idx + 1;
+                break;
+            }
+            idx += 1;
+        }
+
+        QuestionCard {
+            lyric: card.lyrics.clone(),
+            timestamp: env.ledger().timestamp(),
+            kind: QuestionKind::Year,
+            option_one: shuffled.get(0).unwrap(),
+            option_two: shuffled.get(1).unwrap(),
+            option_three: shuffled.get(2).unwrap(),
+            option_four: shuffled.get(3).unwrap(),
+            correct_index,
+        }
+    }
+>>>> REPLACE
+
+<<<<<<< SEARCH
+    pub(crate) fn correct_option(env: &Env, question: &QuestionCard, choice: &Answer) -> u32 {
+        let matches = |option: &String| match choice {
+            Answer::Title(value) | Answer::Artist(value) => option == value,
+            Answer::Year(value) => option == &Self::u64_to_string(env, *value),
+        };
+=======
+    pub(crate) fn correct_option(env: &Env, question: &QuestionCard, choice: &Answer) -> u32 {
+        let matches = |option: &String| match choice {
+            Answer::Title(value) | Answer::Artist(value) => {
+                Self::canonical_label(env, option) == Self::canonical_label(env, value)
+            }
+            Answer::Year(value) => option == &Self::u64_to_string(env, *value),
+        };
 
     /// Ordered card ids used to pick distractors for `card`: same-genre cards
     /// (shuffled with the PRNG) first so wrong options stay plausible, then the

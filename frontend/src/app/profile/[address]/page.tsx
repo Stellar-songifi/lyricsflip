@@ -22,6 +22,14 @@ import ProfileView from './profile-view';
 const truncateAddress = (addr: string) =>
   addr.length > 12 ? `${addr.slice(0, 6)}…${addr.slice(-4)}` : addr;
 
+/**
+ * Validate a Stellar public key (G... 56-char StrKey) before issuing any
+ * profile requests. Malformed/truncated addresses must not trigger fetches
+ * or generate canonical/OG metadata.
+ */
+const isValidStellarAddress = (addr: string | undefined): addr is string =>
+  typeof addr === 'string' && /^G[A-Z2-7]{55}$/.test(addr);
+
 interface ProfilePageProps {
   params: Promise<{ address: string }>;
 }
@@ -30,7 +38,17 @@ export async function generateMetadata({
   params,
 }: ProfilePageProps): Promise<Metadata> {
   const { address } = await params;
-  const short = address ? truncateAddress(address) : 'Player';
+
+  if (!isValidStellarAddress(address)) {
+    return {
+      title: 'Invalid Address | Profile',
+      description:
+        'This profile address is invalid. Return home to explore LyricsFlip.',
+      robots: { index: false, follow: false },
+    };
+  }
+
+  const short = truncateAddress(address);
   const title = `${short} | Profile`;
   const description = `View ${short}'s on-chain LyricsFlip stats — total rounds, rounds won, win rate, and streaks.`;
 
@@ -58,5 +76,6 @@ export async function generateMetadata({
 
 export default async function ProfilePage({ params }: ProfilePageProps) {
   const { address } = await params;
-  return <ProfileView address={address} />;
+  const valid = isValidStellarAddress(address);
+  return <ProfileView address={address} isValidAddress={valid} />;
 }

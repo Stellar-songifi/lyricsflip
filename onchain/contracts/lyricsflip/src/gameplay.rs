@@ -178,6 +178,18 @@ impl LyricsFlip {
         if !env.storage().persistent().has(&started_at_key) {
             set_persistent(env, &started_at_key, &env.ledger().timestamp());
         }
+        let started_at = env.ledger().timestamp();
+        set_persistent(env, &started_at_key, &started_at);
+        // D062: a card's effective deadline is capped at the round expiry so
+        // an answer submitted after the round ends can never earn points.
+        let effective_deadline = started_at
+            .saturating_add(round.answer_window)
+            .min(round.end_time);
+        set_persistent(
+            env,
+            &DataKey::PlayerCardDeadline((round_id, caller.clone(), card_id)),
+            &effective_deadline,
+        );
 
         let player_index_key = DataKey::PlayerCardIndex((round_id, caller.clone()));
         set_persistent(env, &player_index_key, &(player_index + 1));
@@ -306,6 +318,9 @@ impl LyricsFlip {
         {
             panic_with_error!(env, Error::RoundAlreadyFinalized);
         }
+        // D061: the round-expiry boundary is exclusive. A submission is valid
+        // only while `ledger.timestamp() < round.end_time`; at or after the
+        // expiry instant the round is treated as completed.
         if round.is_completed || env.ledger().timestamp() >= round.end_time {
             panic_with_error!(env, Error::RoundCompleted);
         }
@@ -345,7 +360,14 @@ impl LyricsFlip {
                 current_card_id,
             )))
             .unwrap_or(round.start_time);
-        let answer_time = env.ledger().timestamp().saturating_sub(started_at);
+        let now = env.ledger().timestamp();
+        let answer_time = now.saturating_sub(started_at);
+        // D062: the effective card deadline is the earlier of the card's own
+        // window and the round expiry. Answers past either earn no points.
+        let effective_deadline = started_at
+            .saturating_add(round.answer_window)
+            .min(round.end_time);
+        let within_deadline = now <= effective_deadline && now < round.end_time;
         let mut times = Self::read_round_answer_times(env, round_id);
         let t = times.get(caller.clone()).unwrap_or(0u64);
         times.set(caller.clone(), t + answer_time);
@@ -354,7 +376,7 @@ impl LyricsFlip {
             .set(&DataKey::RoundAnswerTimes(round_id), &times);
         bump_persistent(env, &DataKey::RoundAnswerTimes(round_id));
 
-        let is_correct = answer_time <= round.answer_window
+        let is_correct = within_deadline
             && match answer {
                 Answer::Artist(v) => *v == current_card.artist,
                 Answer::Year(v) => *v == current_card.year,
@@ -379,6 +401,11 @@ impl LyricsFlip {
             .persistent()
             .set(&answer_key, &(is_correct, points));
         bump_persistent(env, &answer_key);
+
+        // D065: record an explicit submitted status so results can tell a
+        // submitted wrong option apart from a card that timed out unanswered.
+        let status_key = DataKey::RoundAnswerStatus((round_id, caller.clone(), current_card_id));
+        set_persistent(env, &status_key, &AnswerStatus::Submitted);
 
         if is_correct {
             let mut scores = Self::read_round_scores(env, round_id);
@@ -429,19 +456,54 @@ pub(crate) fn get_round_summary(env: Env, round_id: u64) -> Vec<CardResult> {
     let mut summary = Vec::new(&env);
     for card_id in LyricsFlip::read_round_cards(&env, round_id).iter() {
         let mut per_player = Map::new(&env);
+        let mut statuses = Map::new(&env);
         for player in players.iter() {
             if let Some(result) = env
                 .storage()
                 .persistent()
                 .get::<_, (bool, u64)>(&DataKey::RoundAnswer((round_id, player.clone(), card_id)))
             {
-                per_player.set(player, result);
+                per_player.set(player.clone(), result);
+                statuses.set(player.clone(), AnswerStatus::Submitted);
+            } else {
+                // D065: no submission recorded for this card. If the card was
+                // drawn and its effective deadline has passed, it timed out;
+                // otherwise it was never answered.
+                let drawn = env
+                    .storage()
+                    .persistent()
+                    .get::<_, u64>(&DataKey::PlayerCardStartedAt((
+                        round_id,
+                        player.clone(),
+                        card_id,
+                    )));
+                let status = match drawn {
+                    Some(started_at) => {
+                        let deadline = env
+                            .storage()
+                            .persistent()
+                            .get::<_, u64>(&DataKey::PlayerCardDeadline((
+                                round_id,
+                                player.clone(),
+                                card_id,
+                            )))
+                            .unwrap_or(started_at);
+                        if env.ledger().timestamp() > deadline {
+                            AnswerStatus::TimedOut
+                        } else {
+                            AnswerStatus::Unanswered
+                        }
+                    }
+                    None => AnswerStatus::Unanswered,
+                };
+                statuses.set(player.clone(), status);
             }
         }
         summary.push_back(CardResult {
             card: LyricsFlip::read_card(&env, card_id),
             kind: QuestionKind::Title,
             per_player,
+            statuses,
         });
     }
     summary
@@ -522,6 +584,8 @@ pub(crate) fn answer_and_next(
         next
     } else {
         let ready = LyricsFlip::are_all_required_answers_submitted(&env, round_id);
+        // D061: expiry boundary is exclusive; at `now == round.end_time` the
+        // round is already past its deadline.
         let past = round.end_time != 0 && env.ledger().timestamp() >= round.end_time;
         if ready || past {
             LyricsFlip::finalize_round_internal(&env, round_id);

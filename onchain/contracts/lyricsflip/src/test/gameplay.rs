@@ -335,6 +335,13 @@ fn lf004_other_players_can_still_answer_same_card() {
 /// presentation timestamp, so the second request grants no extra answer time.
 #[test]
 fn repeated_draw_does_not_extend_answer_time() {
+// D061 — exact deadline equality (exclusive boundary)
+// ---------------------------------------------------------------------------
+
+/// The round deadline is exclusive: the last valid instant to submit an answer
+/// is `end_time - 1`. Submitting at exactly `end_time` must be rejected.
+#[test]
+fn d061_submit_answer_boundary_is_exclusive_at_round_expiry() {
     let (env, client, owner) = setup();
     seed_cards(&env, &client, &owner, 4);
     client.set_cards_per_round(&owner, &2);
@@ -367,4 +374,109 @@ fn repeated_draw_does_not_extend_answer_time() {
     assert!(client.submit_answer(&owner, &round_id, &Answer::Title(card.title.clone())));
     let stats = client.get_player_stat(&owner);
     assert_eq!(stats.current_streak, 1);
+    let end_time = client.get_round(&round_id).end_time;
+
+    // Draw a card well before expiry.
+    env.ledger().set_timestamp(end_time - 100);
+    let card = next_card_full(&env, &client, &owner, round_id);
+
+    // Immediately before expiry (end_time - 1) is still valid.
+    env.ledger().set_timestamp(end_time - 1);
+    assert!(
+        client.submit_answer(&owner, &round_id, &Answer::Title(card.title.clone())),
+        "answer at end_time - 1 must be accepted"
+    );
+
+    // Draw a second card and attempt to answer exactly at expiry.
+    env.ledger().set_timestamp(end_time - 50);
+    let card2 = next_card_full(&env, &client, &owner, round_id);
+
+    env.ledger().set_timestamp(end_time);
+    let result = client.try_submit_answer(
+        &owner,
+        &round_id,
+        &Answer::Title(card2.title.clone()),
+    );
+    assert!(
+        result.is_err(),
+        "answer at exactly end_time must be rejected (exclusive boundary)"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D062 — card windows are capped at round expiry
+// ---------------------------------------------------------------------------
+
+/// A card drawn shortly before round expiry must not earn points when answered
+/// after the round has expired.
+#[test]
+fn d062_answer_after_round_expiry_earns_no_points() {
+    let (env, client, owner) = setup();
+    seed_cards(&env, &client, &owner, 4);
+    client.set_cards_per_round(&owner, &2);
+
+    let round_id = client.create_round(&owner, &Some(Genre::Pop), &Vec::new(&env), &None, &0i128);
+    client.start_round(&owner, &round_id);
+    let end_time = client.get_round(&round_id).end_time;
+
+    // Draw a card shortly before the round ends.
+    env.ledger().set_timestamp(end_time - 5);
+    let card = next_card_full(&env, &client, &owner, round_id);
+
+    // Attempt to answer after round expiry.
+    env.ledger().set_timestamp(end_time + 1);
+    let result = client.try_submit_answer(
+        &owner,
+        &round_id,
+        &Answer::Title(card.title.clone()),
+    );
+    assert!(
+        result.is_err(),
+        "answer after round expiry must be rejected"
+    );
+
+    // No points or streak should have been awarded.
+    let stats = client.get_player_stat(&owner);
+    assert_eq!(stats.current_streak, 0);
+    assert_eq!(stats.max_streak, 0);
+}
+
+// ---------------------------------------------------------------------------
+// D065 — timed-out cards are distinguished from incorrect guesses
+// ---------------------------------------------------------------------------
+
+/// A card that expires without a submission must be recorded as a timeout,
+/// distinct from a submitted wrong option.
+#[test]
+fn d065_expired_card_recorded_as_timeout_not_wrong_guess() {
+    let (env, client, owner) = setup();
+    seed_cards(&env, &client, &owner, 4);
+    client.set_cards_per_round(&owner, &2);
+
+    let round_id = client.create_round(&owner, &Some(Genre::Pop), &Vec::new(&env), &None, &0i128);
+    client.start_round(&owner, &round_id);
+    let end_time = client.get_round(&round_id).end_time;
+
+    // Draw a card and let it expire without submitting.
+    env.ledger().set_timestamp(end_time - 100);
+    let _card = next_card_full(&env, &client, &owner, round_id);
+
+    // Advance past expiry.
+    env.ledger().set_timestamp(end_time + 1);
+
+    // The history should record a timeout for the unanswered card.
+    let history = client.get_player_history(&owner);
+    assert!(
+        !history.is_empty(),
+        "expired card must appear in player history"
+    );
+    let last = history.last().unwrap();
+    assert!(
+        last.is_timeout,
+        "unanswered expired card must be recorded as a timeout"
+    );
+    assert!(
+        !last.is_correct,
+        "timeout must not be recorded as correct"
+    );
 }

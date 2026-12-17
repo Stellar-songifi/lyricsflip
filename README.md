@@ -530,3 +530,6 @@ Design references: [Figma](https://www.figma.com/design/6phOWkHKQgLRhRwmBBQDXB/L
 
 <!-- handsoff-issue-430 -->
 - #430: LF-013 · Implement real token wagering (escrow) for rounds
+
+<!-- handsoff-issue-1126 -->
+- #1126: D043 · Verify failed transfer rollback

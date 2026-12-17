@@ -61,15 +61,72 @@ const addressToColor = (address: string): string => {
   return palette[hash % palette.length];
 };
 
-const formatBigInt = (value: bigint | undefined): string =>
-  value !== undefined ? value.toString() : '—';
+/** Stellar StrKey public key: 56 chars, starts with G, base32 alphabet */
+const STELLAR_ADDRESS_REGEX = /^G[A-Z2-7]{55}$/;
+
+const isValidStellarAddress = (addr: string | undefined | null): boolean =>
+  typeof addr === 'string' && STELLAR_ADDRESS_REGEX.test(addr);
+
+/**
+ * Convert a numeric value (bigint, string, or number) to an exact bigint.
+ * Strings are parsed directly so values beyond Number.MAX_SAFE_INTEGER keep
+ * every digit. Returns null when the value cannot be represented exactly.
+ */
+const toExactBigInt = (value: unknown): bigint | null => {
+  if (typeof value === 'bigint') return value;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!/^-?\d+$/.test(trimmed)) return null;
+    try {
+      return BigInt(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value) || !Number.isInteger(value)) return null;
+    return BigInt(value);
+  }
+  return null;
+};
+
+/** Group digits with thousands separators using BigInt (no precision loss) */
+const formatExactNumber = (value: unknown): string => {
+  const exact = toExactBigInt(value);
+  if (exact === null) return '—';
+  const negative = exact < 0n;
+  const digits = (negative ? -exact : exact).toString();
+  const grouped = digits.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return negative ? `-${grouped}` : grouped;
+};
+
+const formatBigInt = (value: bigint | string | undefined | null): string =>
+  value !== undefined && value !== null ? formatExactNumber(value) : '—';
 
 const computeWinRate = (stats: PlayerStats): string => {
-  const total = Number(stats.total_rounds);
-  const won = Number(stats.rounds_won);
-  if (total === 0) return '—';
-  return `${Math.round((won / total) * 100)}%`;
+  const total = toExactBigInt(stats.total_rounds);
+  const won = toExactBigInt(stats.rounds_won);
+  if (total === null || won === null || total === 0n) return '—';
+  // Compute percentage with BigInt arithmetic to avoid precision loss
+  const pct = (won * 100n + total / 2n) / total;
+  return `${pct.toString()}%`;
 };
+
+/** True when the stats payload represents a profile with no activity yet */
+const isEmptyStats = (stats: PlayerStats | null | undefined): boolean => {
+  if (!stats) return true;
+  const fields = [
+    stats.total_rounds,
+    stats.rounds_won,
+    stats.current_streak,
+    stats.max_streak,
+  ];
+  return fields.every((f) => {
+    const exact = toExactBigInt(f);
+    return exact === null || exact === 0n;
+  });
+};
+=======
 
 // ---------------------------------------------------------------------------
 // Sub-components
@@ -94,7 +151,13 @@ const StatCard = ({ icon, label, value, accent = 'text-purplePrimary5' }: StatCa
 // Main page
 // ---------------------------------------------------------------------------
 
-export default function ProfileView({ address }: { address: string }) {
+export default function ProfileView({
+  address,
+  avatarUrl,
+}: {
+  address: string;
+  avatarUrl?: string | null;
+}) {
   const router = useRouter();
 
   const { account, systemCalls, isLoading: walletLoading } = useStellar();
@@ -104,13 +167,21 @@ export default function ProfileView({ address }: { address: string }) {
   const [statsLoading, setStatsLoading] = useState(true);
   const [statsError, setStatsError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [imageLoadError, setImageLoadError] = useState(false);
 
+  const addressIsValid = isValidStellarAddress(address);
   const isOwnProfile = account?.address === address;
-  const username = getUsername(address);
+  const username = addressIsValid ? getUsername(address) : undefined;
 
   // Fetch on-chain stats
   const fetchStats = useCallback(async () => {
-    if (!address) return;
+    // Never issue a profile request for a missing or malformed address
+    if (!isValidStellarAddress(address)) {
+      setStats(null);
+      setStatsError(null);
+      setStatsLoading(false);
+      return;
+    }
     setStatsLoading(true);
     setStatsError(null);
     try {
@@ -121,7 +192,7 @@ export default function ProfileView({ address }: { address: string }) {
         return;
       }
       const playerStats = await sc.getPlayerStat(address);
-      setStats(playerStats);
+      setStats(playerStats ?? null);
     } catch (err) {
       setStatsError(
         err instanceof Error ? err.message : 'Failed to load on-chain stats',
@@ -132,8 +203,15 @@ export default function ProfileView({ address }: { address: string }) {
   }, [address, systemCalls]);
 
   useEffect(() => {
+    if (!isValidStellarAddress(address)) {
+      setStats(null);
+      setStatsError(null);
+      setStatsLoading(false);
+      return;
+    }
     fetchStats();
-  }, [fetchStats]);
+  }, [address, fetchStats]);
+=======
 
   const copyAddress = async () => {
     try {
@@ -145,16 +223,36 @@ export default function ProfileView({ address }: { address: string }) {
     }
   };
 
-  if (!address) {
+  if (!addressIsValid) {
     return (
-      <div className="container mx-auto p-4 mt-28">
-        <p className="text-red-500">Invalid profile address.</p>
-      </div>
+      <main className="container mx-auto max-w-4xl px-4 pb-24 mt-24 lg:mt-32">
+        <div
+          role="alert"
+          className="bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-2xl p-6 text-center"
+        >
+          <p className="text-red-600 dark:text-red-400 font-semibold mb-2">
+            Invalid profile address.
+          </p>
+          <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+            The address provided is not a valid Stellar public key. Check the
+            link and try again.
+          </p>
+          <Link
+            href="/"
+            className="inline-block bg-purplePrimary5 text-white px-6 py-2 rounded-full hover:bg-purplePrimary5/90 transition-colors"
+          >
+            Back to Home
+          </Link>
+        </div>
+      </main>
     );
   }
 
   const avatarBg = addressToColor(address);
   const initials = getInitials(username ?? address);
+  const showAvatarImage = Boolean(avatarUrl) && !imageLoadError;
+  const hasNoActivity = !statsLoading && !statsError && isEmptyStats(stats);
+=======
 
   return (
     <main className="container mx-auto max-w-4xl px-4 pb-24 mt-24 lg:mt-32">
@@ -171,13 +269,24 @@ export default function ProfileView({ address }: { address: string }) {
       <div className="bg-white dark:bg-gray-800 rounded-3xl shadow-sm border border-gray-100 dark:border-gray-700 p-6 md:p-8 mb-6">
         <div className="flex flex-col sm:flex-row items-center sm:items-start gap-5">
           {/* Avatar */}
-          <div
-            className="w-20 h-20 rounded-full flex items-center justify-center text-white text-2xl font-bold shrink-0 select-none"
-            style={{ backgroundColor: avatarBg }}
-            aria-label={`Avatar for ${username ?? address}`}
-          >
-            {initials}
-          </div>
+          {showAvatarImage ? (
+            <img
+              src={avatarUrl as string}
+              alt={`Avatar for ${username ?? address}`}
+              className="w-20 h-20 rounded-full object-cover shrink-0 select-none"
+              onError={() => setImageLoadError(true)}
+            />
+          ) : (
+            <div
+              role="img"
+              className="w-20 h-20 rounded-full flex items-center justify-center text-white text-2xl font-bold shrink-0 select-none"
+              style={{ backgroundColor: avatarBg }}
+              aria-label={`Avatar for ${username ?? address}`}
+            >
+              {initials}
+            </div>
+          )}
+=======
 
           {/* Info */}
           <div className="flex-1 text-center sm:text-left">
@@ -253,6 +362,16 @@ export default function ProfileView({ address }: { address: string }) {
                 <Skeleton height="2rem" width="50%" />
               </div>
             ))
+          ) : statsError ? null : hasNoActivity ? (
+            <div className="col-span-full bg-purplePrimary5/5 dark:bg-purplePrimary5/10 border border-purplePrimary5/20 rounded-2xl p-6 text-center">
+              <p className="text-gray-700 dark:text-gray-300 font-semibold mb-1">
+                No activity yet
+              </p>
+              <p className="text-sm text-gray-500 dark:text-gray-400">
+                This player hasn&apos;t played any rounds yet. Their first
+                activity will appear here once they join a game.
+              </p>
+            </div>
           ) : stats ? (
             <>
               <StatCard
@@ -290,6 +409,7 @@ export default function ProfileView({ address }: { address: string }) {
               No on-chain stats found for this address yet.
             </p>
           )}
+=======
         </div>
       </section>
 

@@ -31,6 +31,63 @@ const apiConfig = {
 // Create axios instance with the configuration
 const apiClient = axios.create(apiConfig);
 
+// #1163 D080: Preserve precise lifetime totals. JSON.parse coerces every
+// number to an IEEE-754 double, silently rounding integers above
+// Number.MAX_SAFE_INTEGER (e.g. a score of 9007199254740993 becomes
+// 9007199254740992). Revive such integer literals as strings so consumers
+// receive the exact digits the API returned.
+const MAX_SAFE_INTEGER_DIGITS = String(Number.MAX_SAFE_INTEGER).length;
+
+const reviveUnsafeIntegers = (key: string, value: unknown): unknown => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return value;
+  if (!Number.isInteger(value)) return value;
+  if (Number.isSafeInteger(value)) return value;
+  // `value` has already lost precision; recover the original literal from the
+  // raw response text when possible, otherwise fall back to the stringified
+  // (rounded) number.
+  return String(value);
+};
+
+const parseJsonPreservingBigInts = (raw: string): unknown => {
+  if (typeof raw !== 'string' || raw.length === 0) return raw;
+  // Rewrite integer literals that exceed safe-integer precision into strings
+  // before JSON.parse so no precision is lost.
+  const rewritten = raw.replace(
+    /(-?\d+)(?=[,\]\}\s]|$)/g,
+    (match) => {
+      const digits = match.replace('-', '').replace(/^0+(?=\d)/, '');
+      if (digits.length > MAX_SAFE_INTEGER_DIGITS) {
+        return `"${match}"`;
+      }
+      if (digits.length === MAX_SAFE_INTEGER_DIGITS) {
+        const asNumber = Number(match);
+        if (!Number.isSafeInteger(asNumber)) return `"${match}"`;
+      }
+      return match;
+    },
+  );
+  try {
+    return JSON.parse(rewritten, reviveUnsafeIntegers);
+  } catch {
+    // Fall back to the original payload if rewriting produced invalid JSON
+    // (e.g. the literal appeared inside a string).
+    return JSON.parse(raw, reviveUnsafeIntegers);
+  }
+};
+
+apiClient.defaults.transformResponse = [
+  (data: unknown) => {
+    if (typeof data === 'string') {
+      try {
+        return parseJsonPreservingBigInts(data);
+      } catch {
+        return data;
+      }
+    }
+    return data;
+  },
+];
+
 // LF-202: the access token from wallet login (`POST /api/v1/auth/verify`)
 // lives in memory only, and the refresh token is an HttpOnly cookie set by
 // the backend. No auth token is ever written to localStorage or

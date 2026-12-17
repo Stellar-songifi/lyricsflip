@@ -509,3 +509,205 @@ fn answer_after_card_window_is_scored_as_wrong() {
     assert!(round.is_completed);
     assert_eq!(round.end_time, 10 + CARD_ANSWER_WINDOW_SECONDS + 1);
 }
+
+// ---------------------------------------------------------------------------
+// D054 – one shared release-year range, and an import that cannot half-apply
+// ---------------------------------------------------------------------------
+
+#[test]
+fn d054_import_rejects_a_future_year_and_identifies_the_row() {
+    let (env, client, owner) = setup();
+    let ceiling = 1970 + NOW / 31_556_952;
+    assert_eq!(
+        env.as_contract(&client.address, || LyricsFlip::catalog_year_ceiling(&env)),
+        ceiling
+    );
+
+    let mut cards = Vec::new(&env);
+    cards.push_back(card_n(&env, Genre::Pop, 0));
+    cards.push_back(sample_card(
+        &env,
+        Genre::Pop,
+        "Boundary Artist",
+        "Boundary Title",
+        ceiling,
+    ));
+    cards.push_back(sample_card(
+        &env,
+        Genre::Rock,
+        "Future Artist",
+        "Future Title",
+        ceiling + 1,
+    ));
+
+    assert_eq!(
+        client.try_add_cards(&owner, &cards),
+        Err(Ok(Error::InvalidCardYear.into()))
+    );
+    // The rejected row identifies itself by position and by the year that broke
+    // the policy, and the catalog is left at its previous size.
+    assert_eq!(
+        env.as_contract(&client.address, || {
+            LyricsFlip::rejected_import_row(&env, &cards)
+        }),
+        Some((2u32, ceiling + 1))
+    );
+    assert_eq!(client.get_cards_count(), 0);
+    assert_eq!(client.get_genre_card_count(&Genre::Pop), 0);
+    assert_eq!(client.get_genre_card_count(&Genre::Rock), 0);
+
+    // Both ends of the shared range are accepted by the import layer.
+    let mut accepted = Vec::new(&env);
+    accepted.push_back(sample_card(
+        &env,
+        Genre::Jazz,
+        "Boundary Artist",
+        "Boundary Title",
+        ceiling,
+    ));
+    accepted.push_back(sample_card(
+        &env,
+        Genre::Jazz,
+        "Oldest Artist",
+        "Oldest Title",
+        MIN_CARD_YEAR,
+    ));
+    assert_eq!(client.add_cards(&owner, &accepted).len(), 2);
+    assert_eq!(client.get_cards_count(), 2);
+
+    assert!(LyricsFlip::is_accepted_year(&env, ceiling));
+    assert!(!LyricsFlip::is_accepted_year(&env, ceiling + 1));
+    assert!(!LyricsFlip::is_accepted_year(&env, MIN_CARD_YEAR - 1));
+
+    // The round decade filter reads the same range, so it rejects the decade the
+    // catalog policy cannot produce a card for.
+    let decade = ceiling / 10 * 10;
+    assert!(LyricsFlip::is_accepted_year(&env, decade));
+    assert_eq!(
+        client.try_create_round_with_filter(
+            &owner,
+            &crate::RoundFilter {
+                genre: None,
+                decade: Some(decade + 10),
+            },
+            &None,
+            &Vec::new(&env),
+        ),
+        Err(Ok(Error::InvalidDecade.into()))
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D055 – a rejected edit leaves every index untouched, an accepted one moves the
+// decade / difficulty / genre+decade indexes with the card
+// ---------------------------------------------------------------------------
+
+/// Ids of every index list the catalog keeps, in a fixed order, so the state
+/// before and after a call can be compared directly.
+fn index_snapshot(env: &Env, contract: &Address) -> std::vec::Vec<std::vec::Vec<u64>> {
+    let mut snapshot = std::vec::Vec::new();
+    for index in [
+        crate::Index::All,
+        crate::Index::Genre(Genre::Pop),
+        crate::Index::Genre(Genre::Rock),
+        crate::Index::Artist(String::from_str(env, "edit artist")),
+        crate::Index::Artist(String::from_str(env, "rock artist")),
+        crate::Index::Year(1995),
+        crate::Index::Year(1996),
+        crate::Index::Year(2001),
+        crate::Index::Year(2003),
+        crate::Index::Decade(1990),
+        crate::Index::Decade(2000),
+        crate::Index::Difficulty(1),
+        crate::Index::Difficulty(2),
+        crate::Index::Difficulty(3),
+        crate::Index::GenreDecade(Genre::Pop, 1990),
+        crate::Index::GenreDecade(Genre::Pop, 2000),
+        crate::Index::GenreDecade(Genre::Rock, 1990),
+        crate::Index::GenreDecade(Genre::Rock, 2000),
+    ] {
+        snapshot.push(super::cards::index_ids(env, contract, &index));
+    }
+    snapshot
+}
+
+fn occurrences(snapshot: &[std::vec::Vec<u64>], card_id: u64) -> usize {
+    snapshot
+        .iter()
+        .map(|ids| ids.iter().filter(|id| **id == card_id).count())
+        .sum()
+}
+
+#[test]
+fn d055_failed_edit_leaves_every_lookup_intact() {
+    let (env, client, owner) = setup();
+    let target = client.add_card(
+        &owner,
+        &sample_card(&env, Genre::Pop, "Edit Artist", "Edit Title", 1995),
+    );
+    client.add_card(
+        &owner,
+        &sample_card(&env, Genre::Pop, "Other Artist", "Other Title", 1995),
+    );
+    client.add_card(
+        &owner,
+        &sample_card(&env, Genre::Pop, "Tail Artist", "Tail Title", 2001),
+    );
+    client.add_card(
+        &owner,
+        &sample_card(&env, Genre::Rock, "Rock Artist", "Rock Title", 1996),
+    );
+    let current = client.get_card(&target);
+    let before = index_snapshot(&env, &client.address);
+
+    // A multi-field edit whose year is outside the catalog policy.
+    let broken = Card {
+        genre: Genre::Rock,
+        title: String::from_str(&env, "Edited Title"),
+        difficulty: 1,
+        year: 2099,
+        ..current.clone()
+    };
+    assert_eq!(
+        client.try_update_card(&owner, &target, &broken),
+        Err(Ok(Error::InvalidCardYear.into()))
+    );
+
+    // Validation ran before any index mutation: every lookup still returns the
+    // unmodified card, in the same index entries, at the same positions.
+    assert_eq!(client.get_card(&target), current);
+    assert_eq!(client.get_cards_count(), 4);
+    assert_eq!(index_snapshot(&env, &client.address), before);
+
+    // The same edit with a legal year moves all seven indexes together.
+    let edited = Card {
+        year: 2003,
+        ..broken.clone()
+    };
+    client.update_card(&owner, &target, &edited);
+
+    let after = index_snapshot(&env, &client.address);
+    assert_eq!(client.get_card(&target).year, 2003);
+    assert_eq!(
+        after.iter().filter(|ids| ids.contains(&target)).count(),
+        occurrences(&after, target),
+        "the edited card is listed twice in one index"
+    );
+    let ids_of = |index: &crate::Index| super::cards::index_ids(&env, &client.address, index);
+    assert!(!ids_of(&crate::Index::Decade(1990)).contains(&target));
+    assert!(ids_of(&crate::Index::Decade(2000)).contains(&target));
+    assert!(ids_of(&crate::Index::GenreDecade(Genre::Rock, 2000)).contains(&target));
+    assert!(!ids_of(&crate::Index::Difficulty(2)).contains(&target));
+    assert!(ids_of(&crate::Index::Difficulty(1)).contains(&target));
+
+    // Because the filter positions travelled with the edit, retiring the card
+    // afterwards clears the filter indexes as well.
+    client.remove_card(&owner, &target);
+    assert_eq!(client.get_cards_count(), 3);
+    for ids in index_snapshot(&env, &client.address) {
+        assert!(
+            !ids.contains(&target),
+            "a retired card is still listed after an index-changing edit"
+        );
+    }
+}

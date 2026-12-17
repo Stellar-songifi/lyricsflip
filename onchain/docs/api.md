@@ -544,8 +544,11 @@ stellar contract invoke \
 ### `add_cards(env: Env, caller: Address, cards: Vec<Card>) -> Vec<u64>`
 - Signer: admin wallet.
 - State changes: inserts a batch of cards.
-- Errors: `BatchTooLarge` and validation failures.
-- Events: per-card `CardAdded` events.
+- Errors: `BatchTooLarge` and validation failures. A row whose `year` is outside
+  the shared catalog range (`cards::catalog_year_ceiling`) rejects the whole
+  batch with `InvalidCardYear`, so no card of the batch is imported.
+- Events: per-card `CardAdded` events; `CardImportRejected { row, year, total }`
+  as a diagnostic when the batch is rejected on the year policy.
 - Example:
 
 ```bash
@@ -558,7 +561,10 @@ stellar contract invoke \
 
 ### `update_card(env: Env, caller: Address, card_id: u64, card: Card)`
 - Signer: admin wallet.
-- State changes: replaces the canonical card metadata and reindexes the card.
+- State changes: replaces the canonical card metadata and reindexes the card in
+  all seven index lists, including the decade/difficulty/genre+decade filter
+  indexes. Validation runs first, so a rejected edit changes no index and the
+  card keeps answering every lookup with its previous field values.
 - Errors: `DuplicateCard`, `InvalidCardTitle`, `InvalidCardArtist`, `InvalidCardLyrics`, `LyricsTooLong`, `InvalidCardYear`, `InvalidCardDifficulty`, admin authorization failures.
 - Errors: `DuplicateCard`, `CardInActiveRound` (LF-176: title/artist/year cannot change while a non-finalized round still references the card), validation failures, admin authorization failures.
 - Events: `CardUpdated { card_id, genre }`.
@@ -758,8 +764,13 @@ stellar contract invoke \
 
 ### `build_question_card(env: Env, card: Card, kind: QuestionKind) -> QuestionCard`
 - Signer: none.
-- State changes: none; returns a shuffled multiple-choice prompt plus one correct answer and distractors.
-- Errors: `NotEnoughDistinctCards` if the catalogue lacks enough distinct candidates.
+- State changes: none; returns a shuffled multiple-choice prompt plus one correct answer and
+  distractors. Distractors come from a bounded walk of the candidate pool: same-genre cards are
+  sampled first, a sparse sample widens to the rest of the catalogue, and each card is examined at
+  most once, so the call terminates inside the default CPU budget instead of reseeding forever.
+- Errors: `NotEnoughDistinctCards` when the pool cannot offer three answers distinct from the
+  correct one after case folding. That is the documented insufficient-pool result: widen the
+  catalogue (or reuse an existing question) rather than retrying the call.
 - Events: none.
 - Example:
 

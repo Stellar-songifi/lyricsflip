@@ -428,3 +428,134 @@ fn lf176_update_card_rejects_answer_change_on_live_round() {
     client.finalize_round(&owner, &round_id);
     client.update_card(&owner, &card.card_id, &tampered);
 }
+
+// ----------------------------------------------------------------------------
+// D053: retiring a card used by a completed match keeps the match readable and
+// takes the card out of every future draw.
+// ----------------------------------------------------------------------------
+
+/// Card ids currently stored in one index list.
+pub(super) fn index_ids(
+    env: &Env,
+    contract: &Address,
+    index: &crate::Index,
+) -> std::vec::Vec<u64> {
+    env.as_contract(contract, || {
+        let len = LyricsFlip::index_len(env, index);
+        (0..len)
+            .map(|i| LyricsFlip::index_get(env, index, i))
+            .collect()
+    })
+}
+
+fn lists_card(ids: &[u64], card_id: u64) -> bool {
+    ids.contains(&card_id)
+}
+
+#[test]
+fn d053_retired_card_stays_in_history_and_leaves_future_draws() {
+    let (env, client, owner) = setup();
+    for i in 0..6u64 {
+        client.add_card(
+            &owner,
+            &sample_card(
+                &env,
+                Genre::Pop,
+                &std::format!("History Artist {i}"),
+                &std::format!("History Title {i}"),
+                1990 + i,
+            ),
+        );
+    }
+    client.set_cards_per_round(&owner, &3);
+
+    // A completed match that used the card that is about to be retired.
+    let round_id = client.create_round(&owner, &Some(Genre::Pop), &Vec::new(&env), &None, &0i128);
+    client.start_round(&owner, &round_id);
+    let mut played = std::vec::Vec::new();
+    for i in 0..3u64 {
+        env.ledger().set_timestamp(NOW + 10 + i * 30);
+        let card = next_card_full(&env, &client, &owner, round_id);
+        env.ledger().set_timestamp(NOW + 12 + i * 30);
+        client.submit_answer(&owner, &round_id, &Answer::Title(card.title.clone()));
+        played.push(card);
+    }
+    client.finalize_round(&owner, &round_id);
+
+    let retired = played[0].clone();
+    let decade = retired.year / 10 * 10;
+    client.remove_card(&owner, &retired.card_id);
+
+    // History keeps the retired card with its display fields intact.
+    let historical = client
+        .get_round_summary(&round_id)
+        .iter()
+        .find(|result| result.card.card_id == retired.card_id)
+        .expect("a retired card must stay readable in a finished match");
+    assert_eq!(historical.card.title, retired.title);
+    assert_eq!(historical.card.artist, retired.artist);
+    assert_eq!(historical.card.year, retired.year);
+    assert_eq!(client.get_round_cards(&owner, &round_id).len(), 3);
+
+    // The live catalogue no longer lists it anywhere.
+    assert_eq!(
+        client.try_get_card(&retired.card_id),
+        Err(Ok(Error::NonExistingCard.into()))
+    );
+    assert_eq!(client.get_cards_count(), 5);
+    assert_eq!(client.get_genre_card_count(&Genre::Pop), 5);
+    assert!(client
+        .get_cards(&owner, &0, &MAX_PAGE_LIMIT)
+        .iter()
+        .all(|card| card.card_id != retired.card_id));
+    for index in [
+        crate::Index::Year(retired.year),
+        crate::Index::Decade(decade),
+        crate::Index::Difficulty(retired.difficulty),
+        crate::Index::GenreDecade(Genre::Pop, decade),
+    ] {
+        assert!(
+            !lists_card(&index_ids(&env, &client.address, &index), retired.card_id),
+            "the retired card is still listed in a catalogue index"
+        );
+    }
+
+    // And no future draw can reach it, plain or filtered.
+    for _ in 0..12u64 {
+        assert!(client
+            .get_cards_of_genre(&Genre::Pop)
+            .iter()
+            .all(|card| card.card_id != retired.card_id));
+        for (filter, difficulty) in [
+            (
+                crate::RoundFilter {
+                    genre: Some(Genre::Pop),
+                    decade: Some(decade),
+                },
+                Some(retired.difficulty),
+            ),
+            (
+                crate::RoundFilter {
+                    genre: None,
+                    decade: Some(decade),
+                },
+                None,
+            ),
+            (
+                crate::RoundFilter {
+                    genre: None,
+                    decade: None,
+                },
+                Some(retired.difficulty),
+            ),
+        ] {
+            let drawn = env.as_contract(&client.address, || {
+                LyricsFlip::draw_round_cards(&env, &filter, difficulty, 3)
+            });
+            assert!(
+                !drawn.contains(retired.card_id),
+                "a retired card was dealt into a new round"
+            );
+        }
+    }
+}

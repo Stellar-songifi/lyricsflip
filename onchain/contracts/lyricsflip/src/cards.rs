@@ -144,7 +144,9 @@ impl LyricsFlip {
 
     /// Raw card read for in-round paths (`next_card`, `submit_answer`,
     /// question building, round creation): a soft-removed card (LF-176) must
-    /// stay readable so rounds that already drew it can finish and be graded.
+    /// stay readable so rounds that already drew it can finish and be graded,
+    /// and so the history of a completed match keeps displaying its titles,
+    /// artists and years (D053).
     /// Panics `NonExistingCard` only when no stored card exists at all.
     pub(crate) fn read_card(env: &Env, card_id: u64) -> Card {
         let stored: Val = env
@@ -173,6 +175,32 @@ impl LyricsFlip {
 
     // ---- Internal helpers ----
 
+    /// D054: the upper bound of the accepted release-year range, derived from
+    /// the ledger timestamp so a card cannot be dated into the future. Every
+    /// validation layer (single-card validation, batch import, the round decade
+    /// filter and the year distractors) reads the range here instead of
+    /// re-deriving it, so they cannot disagree about which years are legal.
+    pub(crate) fn catalog_year_ceiling(env: &Env) -> u64 {
+        1970 + env.ledger().timestamp() / SECONDS_PER_YEAR
+    }
+
+    /// D054: whether `year` is inside the accepted catalog range.
+    pub(crate) fn is_accepted_year(env: &Env, year: u64) -> bool {
+        year >= MIN_CARD_YEAR && year <= Self::catalog_year_ceiling(env)
+    }
+
+    /// D054: the first row of an import batch whose year is outside the shared
+    /// catalog policy, as `(row index, year)`. A rejected import names the row
+    /// it choked on rather than stopping halfway through the batch.
+    pub(crate) fn rejected_import_row(env: &Env, cards: &Vec<Card>) -> Option<(u32, u64)> {
+        for (row, card) in cards.iter().enumerate() {
+            if !Self::is_accepted_year(env, card.year) {
+                return Some((row as u32, card.year));
+            }
+        }
+        None
+    }
+
     pub(crate) fn validate_card(env: &Env, card: &Card) {
         if card.title.is_empty() {
             panic_with_error!(env, Error::InvalidCardTitle);
@@ -188,8 +216,7 @@ impl LyricsFlip {
         if card.lyrics.len() > MAX_LYRICS_LEN {
             panic_with_error!(env, Error::LyricsTooLong);
         }
-        let current_year = 1970 + env.ledger().timestamp() / SECONDS_PER_YEAR;
-        if card.year < MIN_CARD_YEAR || card.year > current_year {
+        if !Self::is_accepted_year(env, card.year) {
             panic_with_error!(env, Error::InvalidCardYear);
         }
         if !(1..=3).contains(&card.difficulty) {
@@ -330,6 +357,13 @@ impl LyricsFlip {
     /// satisfies part of the filter (genre+decade, decade, difficulty, genre
     /// or all cards) and rejects cards that fail the remaining checks, with a
     /// bounded number of retries. Every live matching card is reachable.
+    ///
+    /// D053: a card retired by `remove_card` (LF-176) stays readable so rounds
+    /// that already drew it can still be graded, but it is never dealt into a
+    /// new round. Retirement prunes every index the card sat in; the
+    /// `is_card_disabled` guard below covers filter-index entries written before
+    /// that pruning existed, so a retired card cannot leak through a stale
+    /// decade/difficulty entry either.
     pub(crate) fn draw_round_cards(
         env: &Env,
         filter: &RoundFilter,
@@ -358,7 +392,7 @@ impl LyricsFlip {
             attempts += 1;
             let idx = env.prng().gen_range::<u64>(0..(source_count as u64)) as u32;
             let card_id = Self::index_get(env, &source, idx);
-            if cards.contains(card_id) {
+            if cards.contains(card_id) || Self::is_card_disabled(env, card_id) {
                 continue;
             }
             let card = Self::read_card(env, card_id);
@@ -486,6 +520,21 @@ pub(crate) fn add_cards(env: Env, caller: Address, cards: Vec<Card>) -> Vec<u64>
     if cards.len() > MAX_CARDS_PER_BATCH {
         panic_with_error!(env, Error::BatchTooLarge);
     }
+    // D054: validate the whole batch before the first index write, so a row
+    // outside the year policy rejects the import instead of importing the rows
+    // above it, and report the rejected row and its year.
+    if let Some((row, year)) = LyricsFlip::rejected_import_row(&env, &cards) {
+        CardImportRejected {
+            row,
+            year,
+            total: cards.len(),
+        }
+        .publish(&env);
+        panic_with_error!(env, Error::InvalidCardYear);
+    }
+    for card in cards.iter() {
+        LyricsFlip::validate_card(&env, &card);
+    }
     let mut ids: Vec<u64> = Vec::new(&env);
     for card in cards.iter() {
         ids.push_back(LyricsFlip::insert_card(&env, card));
@@ -497,6 +546,17 @@ pub(crate) fn update_card(env: Env, caller: Address, card_id: u64, card: Card) {
     caller.require_auth();
     LyricsFlip::assert_admin(&env, &caller);
     let old = LyricsFlip::read_catalogue_card(&env, card_id);
+    // D055: every rejection below (field validation, the live-round guard and
+    // the duplicate-key guard) is raised before the first index write, so an
+    // edit that carries one invalid field leaves the card and all seven index
+    // lists untouched.
+    LyricsFlip::validate_card(&env, &card);
+
+    let answer_fields_changed =
+        old.title != card.title || old.artist != card.artist || old.year != card.year;
+    if answer_fields_changed && LyricsFlip::card_has_live_round(&env, card_id) {
+        panic_with_error!(env, Error::CardInActiveRound);
+    }
 
     let new_key = LyricsFlip::card_key(&env, &card);
     if let Some(existing) = env
@@ -520,6 +580,9 @@ pub(crate) fn update_card(env: Env, caller: Address, card_id: u64, card: Card) {
     for index in Index::of(&env, &old).iter().skip(1) {
         LyricsFlip::index_remove(&env, index, *index.pos(&mut pos));
     }
+    // D055: the decade/difficulty/genre+decade indexes describe the same card,
+    // so an edit that changes genre or year has to move those entries as well.
+    // Leaving them behind pointed filtered draws at the pre-edit values.
     for index in Index::filters_of(&old).iter() {
         LyricsFlip::index_remove(&env, index, *index.pos(&mut pos));
     }
@@ -552,6 +615,13 @@ pub(crate) fn remove_card(env: Env, caller: Address, card_id: u64) {
 
     let mut pos = LyricsFlip::read_card_pos(&env, card_id);
     for index in Index::of(&env, &card).iter() {
+        LyricsFlip::index_remove(&env, index, *index.pos(&mut pos));
+    }
+    // D053: the filter indexes are part of the card's membership too. Leaving
+    // them behind kept a retired card reachable through
+    // `create_round_with_filter`, which is exactly the draw path that has to
+    // exclude it.
+    for index in Index::filters_of(&card).iter() {
         LyricsFlip::index_remove(&env, index, *index.pos(&mut pos));
     }
     env.storage()

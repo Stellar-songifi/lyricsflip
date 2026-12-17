@@ -367,7 +367,12 @@ Admins manage cards with `add_card`, `add_cards`, `update_card` and
 
 Every card is validated: `title`, `artist` and `lyrics` must be non-empty,
 `lyrics` at most `MAX_LYRICS_LEN` (1000) bytes, and `year` between 1900 and
-the current year (derived from the ledger timestamp). A card with the same
+the current year (derived from the ledger timestamp). That range is defined once
+(`catalog_year_ceiling` / `is_accepted_year`) and shared by card validation, the
+`add_cards` batch import, the round decade filter and the year distractors; a
+batch import rejects the whole batch with `InvalidCardYear` when a row falls
+outside it, and reports the rejected row and year in `CardImportRejected`.
+A card with the same
 `title` + `artist` as an existing card is rejected as `DuplicateCard`.
 
 The global, genre, artist and year indexes are each stored as a count plus one
@@ -412,6 +417,7 @@ fields.
 | `AnswerSubmitted` | `submit_answer` (first answer per card) | `round_id: u64`, `player: Address` | `correct: bool` |
 | `RoundCompleted` | `finalize_round` | `round_id: u64` | `winners: Vec<Address>`, `scores: Map<Address, u64>` |
 | `CardAdded` | `add_card`, `add_cards` (one per card) | `card_id: u64`, `genre: Genre` | – |
+| `CardImportRejected` | `add_cards` (diagnostics only: the call aborts) | `row: u32`, `year: u64` | `total: u32` |
 | `CardUpdated` | `update_card` | `card_id: u64`, `genre: Genre` (new genre) | – |
 | `CardRemoved` | `remove_card` | `card_id: u64` | – |
 | `RoleUpdated` | `set_role` | `account: Address` | `role: Role`, `enabled: bool` |
@@ -520,7 +526,7 @@ Every variant is currently referenced by the contract. The ones marked
 | 17 | `NonExistingCard` | No card with the given id |
 | 18 | `RoundNotReady` | `finalize_round` before all answers are in or the deadline has passed |
 | 19 | `RoundAlreadyFinalized` | Round was already finalized |
-| 20 | `NotEnoughDistinctCards` | `build_question_card` can't find 3 distinct distractors (fewer than 4 distinct values in the catalogue) |
+| 20 | `NotEnoughDistinctCards` | `build_question_card` finds <3 case-distinct distractors after pool widening |
 | 21 | `RoundFull` | Round already has `max_players` players |
 | 22 | `InvalidMaxPlayers` | `set_max_players` was called with a value below 2 |
 | 23 | `NftContractNotSet` | `claim_reward` before the owner set the NFT contract |

@@ -48,7 +48,10 @@ pub enum Error {
     RoundNotReady = 18,
     /// The round has already been finalized.
     RoundAlreadyFinalized = 19,
-    /// The round does not contain enough distinct cards to start.
+    /// The round does not contain enough distinct cards to start. Also the
+    /// documented insufficient-pool result of question building (D056): a
+    /// four-option question needs the correct value plus three distractors that
+    /// differ from it, and the sampled pool offered fewer.
     NotEnoughDistinctCards = 20,
     /// The round is full and cannot accept more players.
     RoundFull = 21,

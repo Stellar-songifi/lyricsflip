@@ -42,7 +42,9 @@ impl LyricsFlip {
             panic_with_error!(env, Error::InvalidCardDifficulty);
         }
         if let Some(decade) = filter.decade {
-            let current_year = 1970 + env.ledger().timestamp() / SECONDS_PER_YEAR;
+            // D054: the decade filter accepts exactly the years the catalog
+            // policy accepts, because it reads the same range.
+            let current_year = Self::catalog_year_ceiling(env);
             if decade % 10 != 0 || decade < MIN_CARD_YEAR || decade > current_year {
                 panic_with_error!(env, Error::InvalidDecade);
             }

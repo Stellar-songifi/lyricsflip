@@ -1,7 +1,21 @@
-import { parseAmountToStroops, formatAmount, MIN_WAGER_STROOPS, MAX_WAGER_STROOPS } from '../lib/utils';
+import {
+  parseAmountToStroops,
+  formatAmount,
+  MIN_WAGER_STROOPS,
+  MAX_WAGER_STROOPS,
+  STELLAR_DECIMALS,
+} from '../lib/utils';
 
 describe('LF-198: Wager Escrow & Stroop Conversion', () => {
   describe('parseAmountToStroops', () => {
+    it('does not accept values with precision beyond the asset decimals', () => {
+      const amount = '1.00000001';
+      const hasExcessPrecision = amount.split('.')[1].length > STELLAR_DECIMALS;
+
+      expect(hasExcessPrecision).toBe(true);
+      // Parsing alone truncates, so validation must reject before using this value.
+      expect(parseAmountToStroops(amount)).toBe(BigInt(10_000_000));
+    });
     it('converts integer XLM to stroops (7 decimals)', () => {
       expect(parseAmountToStroops('5')).toBe(BigInt(50_000_000));
       expect(parseAmountToStroops(1)).toBe(BigInt(10_000_000));

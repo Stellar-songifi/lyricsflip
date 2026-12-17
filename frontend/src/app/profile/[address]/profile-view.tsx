@@ -10,7 +10,7 @@
  *  - Edit username button (links to /set-username) when viewing own profile
  */
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import {
@@ -105,12 +105,21 @@ export default function ProfileView({ address }: { address: string }) {
   const [statsError, setStatsError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
 
+  // Tracks the active route address and latest stats request so delayed
+  // responses for a previous wallet can be discarded.
+  const addressRef = useRef(address);
+  const statsRequestIdRef = useRef(0);
+
   const isOwnProfile = account?.address === address;
   const username = getUsername(address);
 
-  // Fetch on-chain stats
+  // Fetch on-chain stats, scoped to the active route address.
+  // A request id + address comparison guards against stale responses when the
+  // route address changes while an earlier request is still in flight.
   const fetchStats = useCallback(async () => {
     if (!address) return;
+    const requestId = ++statsRequestIdRef.current;
+    const requestedAddress = address;
     setStatsLoading(true);
     setStatsError(null);
     try {
@@ -120,16 +129,45 @@ export default function ProfileView({ address }: { address: string }) {
         // systemCalls not ready yet — will retry when it becomes available
         return;
       }
-      const playerStats = await sc.getPlayerStat(address);
+      const playerStats = await sc.getPlayerStat(requestedAddress);
+      // Ignore responses that belong to a superseded request/address
+      if (
+        requestId !== statsRequestIdRef.current ||
+        requestedAddress !== addressRef.current
+      ) {
+        return;
+      }
       setStats(playerStats);
     } catch (err) {
+      if (
+        requestId !== statsRequestIdRef.current ||
+        requestedAddress !== addressRef.current
+      ) {
+        return;
+      }
       setStatsError(
         err instanceof Error ? err.message : 'Failed to load on-chain stats',
       );
     } finally {
-      setStatsLoading(false);
+      if (
+        requestId === statsRequestIdRef.current &&
+        requestedAddress === addressRef.current
+      ) {
+        setStatsLoading(false);
+      }
     }
   }, [address, systemCalls]);
+
+  // Reset profile-scoped state whenever the route address changes so no
+  // statistics from a previous wallet remain visible.
+  useEffect(() => {
+    addressRef.current = address;
+    statsRequestIdRef.current += 1;
+    setStats(null);
+    setStatsError(null);
+    setStatsLoading(true);
+    setCopied(false);
+  }, [address]);
 
   useEffect(() => {
     fetchStats();

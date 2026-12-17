@@ -433,3 +433,92 @@ fn lf271_departed_winner_is_excluded() {
     assert_eq!(client.get_player_stat(&owner).rounds_won, 1);
     assert_eq!(client.get_player_stat(&player2).rounds_won, 0);
 }
+
+// ---------------------------------------------------------------------------
+// #1147 D064 – preserve submitted answers after expiry
+// ---------------------------------------------------------------------------
+
+/// Delayed finalization must not discard answers that were accepted before the
+/// round deadline: all pre-expiry scores survive, the winner is still derived
+/// from those scores, and the `RoundCompleted` event reports the same scores.
+#[test]
+fn d064_finalize_after_deadline_preserves_pre_expiry_scores() {
+    let (env, client, owner) = setup();
+    seed_cards(&env, &client, &owner, 4);
+    client.set_cards_per_round(&owner, &2);
+
+    let round_id = client.create_round(&owner, &Some(Genre::Pop), &Vec::new(&env), &None, &0i128);
+    let player2 = Address::generate(&env);
+    client.join_round(&player2, &round_id);
+    client.start_round(&owner, &round_id);
+    client.start_round(&player2, &round_id);
+
+    // Owner answers both cards correctly, 5s after the grace period each time.
+    env.ledger().set_timestamp(NOW + 5);
+    let c1 = next_card_full(&env, &client, &owner, round_id);
+    let _ = next_card_full(&env, &client, &player2, round_id);
+    env.ledger().set_timestamp(NOW + 10);
+    assert!(client.submit_answer(&owner, &round_id, &Answer::Title(c1.title.clone())));
+
+    env.ledger().set_timestamp(NOW + 35);
+    let c2 = next_card_full(&env, &client, &owner, round_id);
+    let _ = next_card_full(&env, &client, &player2, round_id);
+    env.ledger().set_timestamp(NOW + 40);
+    assert!(client.submit_answer(&owner, &round_id, &Answer::Title(c2.title.clone())));
+
+    // Player2 answers one card correctly (slower) and one wrong.
+    env.ledger().set_timestamp(NOW + 41);
+    assert!(client.submit_answer(&player2, &round_id, &Answer::Title(c1.title.clone())));
+    env.ledger().set_timestamp(NOW + 45);
+    assert!(!client.submit_answer(
+        &player2,
+        &round_id,
+        &Answer::Title(String::from_str(&env, "wrong"))
+    ));
+
+    // Snapshot the scores recorded before expiry.
+    let pre_expiry_scores = client.get_round_scores(&round_id);
+    let owner_score = pre_expiry_scores.get(owner.clone()).unwrap();
+    let player2_score = pre_expiry_scores.get(player2.clone()).unwrap();
+    assert!(owner_score > 0, "owner must have a positive pre-expiry score");
+    assert!(player2_score > 0, "player2 must have a positive pre-expiry score");
+    assert!(
+        owner_score > player2_score,
+        "owner must outscore player2 before expiry"
+    );
+
+    // Advance the ledger well past the round deadline before finalizing.
+    let round = client.get_round(&round_id);
+    env.ledger().set_timestamp(round.end_time + 1_000);
+
+    client.finalize_round(&owner, &round_id);
+    let events = env.events().all();
+
+    // Every pre-expiry score survives delayed finalization unchanged.
+    let post_expiry_scores = client.get_round_scores(&round_id);
+    assert_eq!(
+        post_expiry_scores.get(owner.clone()).unwrap(),
+        owner_score,
+        "owner's pre-expiry score must survive delayed finalization"
+    );
+    assert_eq!(
+        post_expiry_scores.get(player2.clone()).unwrap(),
+        player2_score,
+        "player2's pre-expiry score must survive delayed finalization"
+    );
+
+    // Winner determination still reflects the pre-expiry scores.
+    assert_eq!(client.get_player_stat(&owner).rounds_won, 1);
+    assert_eq!(client.get_player_stat(&player2).rounds_won, 0);
+
+    // The RoundCompleted event carries the preserved scores and the winner.
+    let winners = soroban_sdk::vec![&env, owner.clone()];
+    assert_round_completed_event(
+        &env,
+        &events,
+        &client.address,
+        round_id,
+        &winners,
+        &post_expiry_scores,
+    );
+}

@@ -173,7 +173,11 @@ impl LyricsFlip {
         .publish(env);
 
         let started_at_key = DataKey::PlayerCardStartedAt((round_id, caller.clone(), card_id));
-        set_persistent(env, &started_at_key, &env.ledger().timestamp());
+        // D063: a repeated draw of the active card must reuse its initial
+        // presentation timestamp so it cannot extend the answer window.
+        if !env.storage().persistent().has(&started_at_key) {
+            set_persistent(env, &started_at_key, &env.ledger().timestamp());
+        }
 
         let player_index_key = DataKey::PlayerCardIndex((round_id, caller.clone()));
         set_persistent(env, &player_index_key, &(player_index + 1));

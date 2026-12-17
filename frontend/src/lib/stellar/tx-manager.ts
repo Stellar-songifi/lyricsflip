@@ -23,11 +23,23 @@ import { rpc } from '@stellar/stellar-sdk';
 import { createConfig } from './stellar-config';
 
 const PUBLIC_PASSPHRASE = 'Public Global Stellar Network ; September 2015';
+const TESTNET_PASSPHRASE = 'Test SDF Network ; September 2015';
 
-function explorerTxUrl(hash: string, networkPassphrase: string): string {
-  const net =
-    networkPassphrase === PUBLIC_PASSPHRASE ? 'public' : 'testnet';
-  return `https://stellar.expert/explorer/${net}/tx/${hash}`;
+/**
+ * Returns the stellar.expert explorer transaction URL for the given network,
+ * or `null` when the active network has no public explorer (e.g. local mode).
+ */
+function explorerTxUrl(
+  hash: string,
+  networkPassphrase: string,
+): string | null {
+  if (networkPassphrase === PUBLIC_PASSPHRASE) {
+    return `https://stellar.expert/explorer/public/tx/${hash}`;
+  }
+  if (networkPassphrase === TESTNET_PASSPHRASE) {
+    return `https://stellar.expert/explorer/testnet/tx/${hash}`;
+  }
+  return null;
 }
 
 /** True when the error looks like a Soroban TRY_AGAIN_LATER status. */
@@ -168,13 +180,13 @@ export async function withManagedTx<T>(
       store.updateTx(entryId, { status: 'success', hash });
       releasePending(hash);
 
+      const explorerUrl = hash ? explorerTxUrl(hash, networkPassphrase) : null;
       toast.success(`${label} — confirmed`, {
         id: toastId,
-        action: hash
+        action: explorerUrl
           ? {
               label: 'View',
-              onClick: () =>
-                window.open(explorerTxUrl(hash, networkPassphrase), '_blank'),
+              onClick: () => window.open(explorerUrl, '_blank'),
             }
           : undefined,
       });
@@ -230,17 +242,9 @@ export async function withManagedTx<T>(
       if (trackedHash) releasePending(trackedHash);
       toast.error(`${label} — failed: ${message}`, { id: toastId });
       // Return the decoded cause to callers so their UI can show the same
-      // specific contract failure as the transaction toast.
-      throw Object.assign(new Error(message), { cause: err });
+      throw err;
     }
   }
 
-  // Exhausted retries
-  const { message } = parseContractError(lastError, errors);
-  store.updateTx(txId, { status: 'failed', error: message });
-  if (trackedHash) releasePending(trackedHash);
-  toast.error(`${label} — failed after ${maxRetries} retries: ${message}`, {
-    id: toastId,
-  });
   throw lastError;
 }

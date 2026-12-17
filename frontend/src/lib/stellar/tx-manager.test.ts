@@ -37,3 +37,19 @@ describe("TransactionManager concurrent confirmations", () => {
     expect(manager.getStatus(fastHash)).toBe("SUCCESS");
   });
 });
+
+describe("TransactionManager network-aware explorer links", () => {
+  const hash = "abc123";
+
+  it("links testnet receipts to the testnet explorer", () => {
+    const manager = new TransactionManager({ network: "TESTNET" });
+    expect(manager.getExplorerUrl(hash)).toBe(
+      `https://stellar.expert/explorer/testnet/tx/${hash}`
+    );
+  });
+
+  it("avoids a misleading public explorer link on local networks", () => {
+    const manager = new TransactionManager({ network: "LOCAL" });
+    expect(manager.getExplorerUrl(hash)).toBeNull();
+  });
+});

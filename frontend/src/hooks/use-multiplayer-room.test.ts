@@ -88,4 +88,23 @@ describe('useMultiplayerRoom', () => {
       expect(socket.listenerCount('room:state')).toBeLessThanOrEqual(listenersForRoomA);
     });
   });
+
+  it('coalesces repeated readiness events for the same member', async () => {
+    const { result } = renderHook(() => useMultiplayerRoom('room-a'));
+
+    await waitFor(() => expect(sockets.length).toBeGreaterThan(0));
+    const socket = sockets[sockets.length - 1];
+
+    const readyEvent = { roomId: 'room-a', playerId: 'player-1', ready: true };
+
+    await act(async () => {
+      socket.trigger('room:ready', readyEvent);
+      socket.trigger('room:ready', readyEvent);
+    });
+
+    const readyCount = (result.current.players ?? []).filter(
+      (player: { id?: string; ready?: boolean }) => player.id === 'player-1' && player.ready,
+    ).length;
+    expect(readyCount).toBe(1);
+  });
 });

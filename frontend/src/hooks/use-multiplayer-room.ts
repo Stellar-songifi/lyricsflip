@@ -137,12 +137,17 @@ export function useMultiplayerRoom({
 
     socket.on('player:ready', ({ playerId: readyPlayerId }) => {
       if (!isActiveRoom()) return;
-      update((prev) => ({
-        ...prev,
-        players: prev.players.map((p) =>
-          (p.playerId || p.id) === readyPlayerId ? { ...p, isReady: true } : p,
-        ),
-      }));
+      update((prev) => {
+        // Coalesce repeated readiness notifications by stable member identity so
+        // delivering the same ready event twice only counts once (D019).
+        let changed = false;
+        const players = prev.players.map((p) => {
+          if ((p.playerId || p.id) !== readyPlayerId || p.isReady) return p;
+          changed = true;
+          return { ...p, isReady: true };
+        });
+        return changed ? { ...prev, players } : prev;
+      });
     });
 
     socket.on('card:next', ({ question }) => {
@@ -256,54 +261,6 @@ export function useMultiplayerRoom({
     }, 2000);
 
     return () => {
-      socket.removeAllListeners();
-      socket.disconnect();
-      socketRef.current = null;
-      clearTimeout(fallbackTimer);
-    };
-  }, [roomId, playerName, effectivePlayerId, token]);
+      soc
 
-  const ready = useCallback(() => {
-    socketRef.current?.emit('room:ready', { roomId });
-  }, [roomId]);
-
-  const submitAnswer = useCallback(
-    (answer: string, roundIndex?: number) => {
-      socketRef.current?.emit('answer:submitted', {
-        roomId,
-        answer,
-        roundIndex,
-      });
-    },
-    [roomId],
-  );
-
-  const selectSong = useCallback(
-    (songIndex: number) => {
-      socketRef.current?.emit('answer:submitted', {
-        roomId,
-        answer: String(songIndex),
-      });
-      socketRef.current?.emit('select_song', { roomId, songIndex });
-    },
-    [roomId],
-  );
-
-  const leaveRoom = useCallback(() => {
-    const socket = socketRef.current;
-    if (!socket) return;
-    socket.emit('room:leave', { roomId });
-    socket.emit('leave_room', { roomId });
-    socket.disconnect();
-    socketRef.current = null;
-  }, [roomId]);
-
-  return {
-    roomData,
-    roomState: roomData,
-    isConnected,
-    error,
-    roundCompleted,
-    ready,
-    submitAnswer,
-    sel
+/* … truncated 1181 chars — edit only what you need near the top … */

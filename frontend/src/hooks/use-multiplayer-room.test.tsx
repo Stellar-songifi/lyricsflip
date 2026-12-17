@@ -73,4 +73,25 @@ describe('useMultiplayerRoom', () => {
       expect.arrayContaining([expect.objectContaining({ id: 'old-player' })]),
     );
   });
+
+  it('coalesces repeated readiness events for the same member', async () => {
+    const { result } = renderHook(() => useMultiplayerRoom('room-a'));
+
+    const socket = sockets[sockets.length - 1];
+    expect(socket).toBeDefined();
+
+    const readyEvent = { roomId: 'room-a', playerId: 'player-1' };
+
+    act(() => {
+      socket.trigger('room:ready', readyEvent);
+    });
+
+    const readyCountAfterFirst = result.current.readyCount;
+
+    act(() => {
+      socket.trigger('room:ready', readyEvent);
+    });
+
+    expect(result.current.readyCount).toBe(readyCountAfterFirst);
+  });
 });

@@ -133,7 +133,9 @@ impl LyricsFlip {
 
     /// Raw card read for in-round paths (`next_card`, `submit_answer`,
     /// question building, round creation): a soft-removed card (LF-176) must
-    /// stay readable so rounds that already drew it can finish and be graded.
+    /// stay readable so rounds that already drew it can finish and be graded,
+    /// and so the history of a completed match keeps displaying its titles,
+    /// artists and years (D053).
     /// Panics `NonExistingCard` only when no stored card exists at all.
     pub(crate) fn read_card(env: &Env, card_id: u64) -> Card {
         let stored: Val = env
@@ -318,6 +320,13 @@ impl LyricsFlip {
     /// satisfies part of the filter (genre+decade, decade, difficulty, genre
     /// or all cards) and rejects cards that fail the remaining checks, with a
     /// bounded number of retries. Every live matching card is reachable.
+    ///
+    /// D053: a card retired by `remove_card` (LF-176) stays readable so rounds
+    /// that already drew it can still be graded, but it is never dealt into a
+    /// new round. Retirement prunes every index the card sat in; the
+    /// `is_card_disabled` guard below covers filter-index entries written before
+    /// that pruning existed, so a retired card cannot leak through a stale
+    /// decade/difficulty entry either.
     pub(crate) fn draw_round_cards(
         env: &Env,
         filter: &RoundFilter,
@@ -346,7 +355,7 @@ impl LyricsFlip {
             attempts += 1;
             let idx = env.prng().gen_range::<u64>(0..(source_count as u64)) as u32;
             let card_id = Self::index_get(env, &source, idx);
-            if cards.contains(card_id) {
+            if cards.contains(card_id) || Self::is_card_disabled(env, card_id) {
                 continue;
             }
             let card = Self::read_card(env, card_id);
@@ -534,6 +543,13 @@ pub(crate) fn remove_card(env: Env, caller: Address, card_id: u64) {
 
     let mut pos = LyricsFlip::read_card_pos(&env, card_id);
     for index in Index::of(&env, &card).iter() {
+        LyricsFlip::index_remove(&env, index, *index.pos(&mut pos));
+    }
+    // D053: the filter indexes are part of the card's membership too. Leaving
+    // them behind kept a retired card reachable through
+    // `create_round_with_filter`, which is exactly the draw path that has to
+    // exclude it.
+    for index in Index::filters_of(&card).iter() {
         LyricsFlip::index_remove(&env, index, *index.pos(&mut pos));
     }
     env.storage()

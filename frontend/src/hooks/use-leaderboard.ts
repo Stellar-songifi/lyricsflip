@@ -23,9 +23,9 @@ export interface LeaderboardEntry {
   address: string;
   /** Display name (off-chain, may be null if not set) */
   username: string | null;
-  rounds_won: number;
-  max_streak: number;
-  total_rounds: number;
+  rounds_won: string | number;
+  max_streak: string | number;
+  total_rounds: string | number;
 }
 
 export interface LeaderboardPage {
@@ -57,12 +57,12 @@ interface ApiLeaderboardEntry {
   /** Some backends return wallet address under different keys */
   walletAddress?: string;
   username?: string | null;
-  roundsWon?: number;
-  rounds_won?: number;
-  maxStreak?: number;
-  max_streak?: number;
-  totalRounds?: number;
-  total_rounds?: number;
+  roundsWon?: string | number;
+  rounds_won?: string | number;
+  maxStreak?: string | number;
+  max_streak?: string | number;
+  totalRounds?: string | number;
+  total_rounds?: string | number;
 }
 
 interface ApiLeaderboardResponse {
@@ -96,15 +96,25 @@ function extractSnapshot(raw: ApiLeaderboardResponse): {
   };
 }
 
+/**
+ * Preserve exact numeric values: strings (including values beyond
+ * Number.MAX_SAFE_INTEGER) are passed through untouched, and numbers are
+ * converted to their string form so no precision is lost downstream.
+ */
+function normaliseScore(value: string | number | undefined | null): string {
+  if (value === undefined || value === null) return '0';
+  return typeof value === 'string' ? value : String(value);
+}
+
 /** Normalise the backend response to the UI shape */
 function normaliseEntry(entry: ApiLeaderboardEntry, index: number): LeaderboardEntry {
   return {
     rank: entry.rank ?? index + 1,
     address: entry.address ?? entry.walletAddress ?? '',
     username: entry.username ?? null,
-    rounds_won: entry.roundsWon ?? entry.rounds_won ?? 0,
-    max_streak: entry.maxStreak ?? entry.max_streak ?? 0,
-    total_rounds: entry.totalRounds ?? entry.total_rounds ?? 0,
+    rounds_won: normaliseScore(entry.roundsWon ?? entry.rounds_won),
+    max_streak: normaliseScore(entry.maxStreak ?? entry.max_streak),
+    total_rounds: normaliseScore(entry.totalRounds ?? entry.total_rounds),
   };
 }
 

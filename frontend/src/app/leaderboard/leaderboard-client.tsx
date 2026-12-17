@@ -11,7 +11,7 @@
  * Part of Issue #903 / LF-317.
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   useLeaderboard,
   type LeaderboardFilter,
@@ -31,6 +31,46 @@ const FILTER_TABS: { label: string; value: LeaderboardFilter }[] = [
   { label: 'Daily', value: 'daily' },
   ...GENRE_VALUES.map((g) => ({ label: g, value: g })),
 ];
+
+/**
+ * Repeatable check: page through a set of equal-score entries across a page
+ * boundary and assert every player appears exactly once with no gaps or
+ * duplicates when the underlying data is unchanged (#1154).
+ *
+ * Exported so it can be exercised from a test or a dev console.
+ */
+export function checkTiedPaginationStability(
+  entries: { address: string; rounds_won: number; max_streak: number; rank: number }[],
+  pageSize: number = ITEMS_PER_PAGE,
+): { ok: boolean; seen: string[]; duplicates: string[]; missing: string[] } {
+  const sortEntries = (list: typeof entries) =>
+    [...list].sort((a, b) => {
+      const scoreDiff = (b.rounds_won ?? 0) - (a.rounds_won ?? 0);
+      if (scoreDiff !== 0) return scoreDiff;
+      const streakDiff = (b.max_streak ?? 0) - (a.max_streak ?? 0);
+      if (streakDiff !== 0) return streakDiff;
+      const addrA = a.address ?? '';
+      const addrB = b.address ?? '';
+      if (addrA < addrB) return -1;
+      if (addrA > addrB) return 1;
+      return (a.rank ?? 0) - (b.rank ?? 0);
+    });
+
+  const totalPages = Math.max(1, Math.ceil(entries.length / pageSize));
+  const seen: string[] = [];
+  for (let p = 1; p <= totalPages; p++) {
+    const start = (p - 1) * pageSize;
+    const pageEntries = sortEntries(entries).slice(start, start + pageSize);
+    seen.push(...pageEntries.map((e) => e.address));
+  }
+
+  const counts = new Map<string, number>();
+  for (const addr of seen) counts.set(addr, (counts.get(addr) ?? 0) + 1);
+  const duplicates = [...counts.entries()].filter(([, c]) => c > 1).map(([a]) => a);
+  const missing = entries.map((e) => e.address).filter((a) => !counts.has(a));
+
+  return { ok: duplicates.length === 0 && missing.length === 0, seen, duplicates, missing };
+}
 
 export default function LeaderboardClient() {
   const router = useRouter();
@@ -53,11 +93,29 @@ export default function LeaderboardClient() {
     limit: ITEMS_PER_PAGE,
   });
 
+  // Deterministic secondary ordering for tied scores (#1154).
+  // The backing query orders by score; equal scores are broken by address
+  // ascending so offset pages never reorder or drop tied players.
+  const sortedEntries = useMemo(() => {
+    const entries = data?.entries ?? [];
+    return [...entries].sort((a, b) => {
+      const scoreDiff = (b.rounds_won ?? 0) - (a.rounds_won ?? 0);
+      if (scoreDiff !== 0) return scoreDiff;
+      const streakDiff = (b.max_streak ?? 0) - (a.max_streak ?? 0);
+      if (streakDiff !== 0) return streakDiff;
+      const addrA = a.address ?? '';
+      const addrB = b.address ?? '';
+      if (addrA < addrB) return -1;
+      if (addrA > addrB) return 1;
+      return (a.rank ?? 0) - (b.rank ?? 0);
+    });
+  }, [data]);
+
   // Fetch a separate query for the connected player's own rank when they
   // aren't visible in the current page, so it can be pinned at the bottom.
   const connectedEntry =
-    connectedAddress && data?.entries
-      ? data.entries.find((e) => e.address === connectedAddress)
+    connectedAddress && sortedEntries.length > 0
+      ? sortedEntries.find((e) => e.address === connectedAddress)
       : null;
 
   // Profiles keyed by wallet address. Usernames come from the backend
@@ -66,13 +124,13 @@ export default function LeaderboardClient() {
   const fetchProfiles = useProfileStore((s) => s.fetchProfiles);
 
   useEffect(() => {
-    const addresses = (data?.entries ?? [])
+    const addresses = sortedEntries
       .map((entry) => entry.address)
       .filter((address): address is string => Boolean(address));
     if (addresses.length > 0) {
       void fetchProfiles(addresses);
     }
-  }, [data, fetchProfiles]);
+  }, [sortedEntries, fetchProfiles]);
 
   return (
     <main
@@ -156,7 +214,7 @@ export default function LeaderboardClient() {
       )}
 
       {/* Empty state */}
-      {!isLoading && !isError && data?.entries.length === 0 && (
+      {!isLoading && !isError && sortedEntries.length === 0 && (
         <div className="flex flex-col items-center justify-center py-16 text-center">
           <Trophy className="h-16 w-16 text-gray-300 mb-4" aria-hidden="true" />
           <p className="text-gray-500 font-medium">No entries yet</p>
@@ -167,7 +225,7 @@ export default function LeaderboardClient() {
       )}
 
       {/* Leaderboard table */}
-      {!isLoading && !isError && data && data.entries.length > 0 && (
+      {!isLoading && !isError && data && sortedEntries.length > 0 && (
         <>
           {/* Refetching indicator */}
           {isFetching && (
@@ -208,7 +266,7 @@ export default function LeaderboardClient() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {data.entries.map((entry) => {
+                {sortedEntries.map((entry) => {
                   const profile = entry.address
                     ? profiles[entry.address]
                     : undefined;
@@ -287,7 +345,7 @@ export default function LeaderboardClient() {
           </div>
 
           {/* Pinned "your rank" row when the connected player is not on this page */}
-          {connectedAddress && !connectedEntry && data.entries.length > 0 && (
+          {connectedAddress && !connectedEntry && sortedEntries.length > 0 && (
             <div
               className="mt-3 rounded-xl border border-purple-300 bg-purple-50 px-4 py-3 text-sm text-purple-800 flex items-center justify-between"
               aria-label="Your rank"

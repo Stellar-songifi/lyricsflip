@@ -787,7 +787,7 @@ stellar contract invoke \
 ### `__constructor(env: Env, owner: Address, minter: Address, token_name: String, token_symbol: String, base_uri: String)`
 - Signer: deployer identity only.
 - State changes: stores owner, permitted minter, token metadata, and initial token count.
-- Errors: `AlreadyInitialized`, `BaseUriTooLong`.
+- Errors: `AlreadyInitialized`, `BaseUriTooLong`, `InvalidBaseUri`.
 - Events: none.
 - Example:
 
@@ -1133,7 +1133,7 @@ stellar contract invoke \
 ### `set_base_uri(env: Env, caller: Address, base_uri: String)`
 - Signer: owner wallet.
 - State changes: updates the metadata base URL.
-- Errors: `BaseUriTooLong`, `NotOwner`.
+- Errors: `BaseUriTooLong`, `InvalidBaseUri`, `NotOwner`.
 - Events: none.
 - Example:
 

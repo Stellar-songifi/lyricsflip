@@ -291,6 +291,76 @@ fn claim_winnings_two_winners_equal_split() {
 }
 
 #[test]
+fn claim_winnings_second_winner_receives_full_share_after_partial_claim() {
+    let f = Fixture::new(500); // 5 % fee
+    let creator = Address::generate(&f.env);
+    let winner1 = Address::generate(&f.env);
+    let winner2 = Address::generate(&f.env);
+
+    // pot=1001, fee=50, distributable=951: winner1 gets 476, winner2 gets 475.
+    f.fund_escrow(&creator, 1001);
+    f.escrow
+        .create_round(&1u64, &creator, &f.token_id, &1001i128);
+    f.escrow.lock_round(&1u64);
+    f.escrow.settle_round(
+        &1u64,
+        &soroban_sdk::vec![&f.env, winner1.clone(), winner2.clone()],
+    );
+
+    let p1 = f.escrow.claim_winnings(&winner1, &1u64);
+    assert_eq!(p1, 476);
+
+    // The first transfer must leave the second winner's full share outstanding.
+    let round_after_first = f.escrow.get_round(&1u64);
+    assert_eq!(
+        f.escrow.claim_winnings(&winner2, &1u64),
+        475,
+        "second winner receives their full recorded share after the first claim"
+    );
+
+    let token_client = token::Client::new(&f.env, &f.token_id);
+    assert_eq!(token_client.balance(&winner1), 476);
+    assert_eq!(token_client.balance(&winner2), 475);
+    assert_eq!(token_client.balance(&f.treasury), 50);
+    assert_eq!(token_client.balance(&f.escrow.address), 0);
+    assert_eq!(p1 + 475 + 50, 1001);
+    assert_eq!(round_after_first.status, RoundStatus::Settled);
+}
+
+#[test]
+fn sweep_unclaimed_retains_outstanding_after_partial_claim() {
+    use soroban_sdk::testutils::Ledger as _;
+
+    let f = Fixture::new(500); // 5 % fee
+    let creator = Address::generate(&f.env);
+    let winner1 = Address::generate(&f.env);
+    let winner2 = Address::generate(&f.env);
+
+    f.fund_escrow(&creator, 1001);
+    f.escrow
+        .create_round(&1u64, &creator, &f.token_id, &1001i128);
+    f.escrow.lock_round(&1u64);
+    f.escrow.settle_round(
+        &1u64,
+        &soroban_sdk::vec![&f.env, winner1.clone(), winner2.clone()],
+    );
+
+    assert_eq!(f.escrow.claim_winnings(&winner1, &1u64), 476);
+
+    let deadline = f.escrow.get_round(&1u64).claim_deadline;
+    f.env.ledger().set_timestamp(deadline);
+    let swept = f.escrow.sweep_unclaimed(&1u64);
+    assert_eq!(swept, 475, "sweep only takes the unclaimed entitlement");
+
+    let token_client = token::Client::new(&f.env, &f.token_id);
+    assert_eq!(token_client.balance(&f.treasury), 525);
+    assert_eq!(
+        f.escrow.try_claim_winnings(&winner2, &1u64),
+        Err(Ok(Error::AlreadySwept))
+    );
+}
+
+#[test]
 fn claim_winnings_dust_distributed_to_first_winner() {
     let f = Fixture::new(0);
     let creator = Address::generate(&f.env);

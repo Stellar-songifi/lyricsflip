@@ -328,6 +328,13 @@ fn lf004_other_players_can_still_answer_same_card() {
 }
 
 // ---------------------------------------------------------------------------
+// #1146 — repeated draws must not extend answer time
+// ---------------------------------------------------------------------------
+
+/// Requesting the active card twice across two ledgers must reuse the initial
+/// presentation timestamp, so the second request grants no extra answer time.
+#[test]
+fn repeated_draw_does_not_extend_answer_time() {
 // D061 — exact deadline equality (exclusive boundary)
 // ---------------------------------------------------------------------------
 
@@ -341,6 +348,32 @@ fn d061_submit_answer_boundary_is_exclusive_at_round_expiry() {
 
     let round_id = client.create_round(&owner, &Some(Genre::Pop), &Vec::new(&env), &None, &0i128);
     client.start_round(&owner, &round_id);
+
+    // Draw the active card at timestamp T.
+    let t = NOW + 5;
+    env.ledger().set_timestamp(t);
+    let card = next_card_full(&env, &client, &owner, round_id);
+
+    // Advance the ledger and request the active card again.
+    let delta = 20u64;
+    env.ledger().set_timestamp(t + delta);
+    let card_again = next_card_full(&env, &client, &owner, round_id);
+    assert_eq!(card_again.title, card.title);
+
+    // Answer time must be measured from the original presentation timestamp T,
+    // not from the second request at T + delta.
+    let answer_time = client.get_answer_time(&round_id, &owner);
+    assert_eq!(
+        answer_time, t,
+        "second request must reuse the initial presentation timestamp"
+    );
+
+    // Submitting an answer at T + delta + 5 must be scored as elapsed
+    // (T + delta + 5) - T = delta + 5, not 5.
+    env.ledger().set_timestamp(t + delta + 5);
+    assert!(client.submit_answer(&owner, &round_id, &Answer::Title(card.title.clone())));
+    let stats = client.get_player_stat(&owner);
+    assert_eq!(stats.current_streak, 1);
     let end_time = client.get_round(&round_id).end_time;
 
     // Draw a card well before expiry.

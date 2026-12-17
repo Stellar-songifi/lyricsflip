@@ -252,6 +252,7 @@
     }
   },
   "singlePlayer": {
+    "retry": "Réessayer",
     "title": "Mise (Solo)",
     "genreHeader": "Difficulté d'expert",
     "optionsLabel": "Options du jeu",

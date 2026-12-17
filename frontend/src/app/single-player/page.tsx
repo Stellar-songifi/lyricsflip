@@ -1,4 +1,6 @@
 "use client";
+import { useTranslations } from 'next-intl';
+import { SongOptions } from '@/components/molecules/song-options';
 import { StatisticsPanel } from '@/components/molecules/statistics-panel';
 import { LyricCard } from '@/components/organisms/lyric-card';
 import BadgeModal from '@/components/organisms/new-badge-modal';
@@ -93,7 +95,7 @@ export default function SinglePlayerGame() {
   );
   // Only the question (lyric + options) is ever held here, never the card:
   // the answer stays on-chain until `answer_and_next` reveals it (LF-297).
-  const [card, setCard] = useState<QuestionCard | null>(null);
+  const [isGameStarted, setIsGameStarted] = useState(false);
   const [question, setQuestion] = useState<QuestionCard | null>(null);
   const [nextQuestion, setNextQuestion] = useState<QuestionCard | null>(null);
   const questionKind: QuestionKind = question?.kind ?? 'Title';
@@ -187,71 +189,56 @@ export default function SinglePlayerGame() {
     },
     [resetCardTimer],
   );
-  const loadNextCard = useCallback(async () => {
-    if (!systemCalls || !roundId) return;
-    const id = BigInt(roundId);
-    setSelectedOption(null);
-    setCorrectOption(null);
-    setAnswerResult(null);
-    setIsCardFlipped(false);
-    setCardStartedAtMs(null);
-    resetCardTimer();
-    setTxStatus('Drawing next card…');
-    const { result: nextCard, startedAtMs } = await systemCalls.nextCardWithMeta(id);
-    setQuestionKind(nextCard.kind);
-    setCard(nextCard);
-    setQuestion(nextCard);
-    // The contract's 15 s window started when `next_card` closed in a ledger,
-    // which is several seconds before this line runs.
-    setCardStartedAtMs(startedAtMs);
-    setTxStatus(null);
-  }, [answeredCount, kindSetting, roundId, systemCalls, resetCardTimer]);
+  const fetchRoundData = useCallback(async () => {
+    if (!systemCalls) {
+      setIsLoading(false);
+      setError(t('noSystemCalls'));
+      return;
+    }
+    if (hasStartedRef.current) return;
+    if (
+      roundId === null &&
+      !GENRE_VALUES.includes(genreParam as Genre)
+    ) {
+      setIsLoading(false);
+      return;
+    }
+    hasStartedRef.current = true;
+    setIsLoading(true);
+    setError(null);
+    try {
+      const total = await systemCalls.getCardsPerRound();
+      setTotalCards(total);
+      if (roundId === null) {
+        // New solo round: one signature creates, starts and draws card one.
+        setTxStatus('Starting round…');
+        const solo = await systemCalls.createSoloRound(genreParam as Genre);
+        setRoundId(solo.roundId);
+        setRound(await systemCalls.getRound(solo.roundId));
+        setAnsweredCount(0);
+        setIsGameStarted(true);
+        showQuestion(solo.question, solo.startedAtMs);
+      } else {
+        // Resuming: read the current question without signing.
+        const roundData = await systemCalls.getRound(roundId);
+        setRound(roundData);
+        setIsGameStarted(true);
+        const current = await systemCalls.getQuestion(roundId);
+        setAnsweredCount(Math.max(0, roundData.next_card_index - 1));
+        showQuestion(current, null);
+      }
+    } catch (err) {
+      hasStartedRef.current = false;
+      setError(err instanceof Error ? err.message : t('failedFetch'));
+    } finally {
+      setTxStatus(null);
+      setIsLoading(false);
+    }
+  }, [genreParam, roundId, showQuestion, systemCalls, t]);
 
   useEffect(() => {
-    const fetchRoundData = async () => {
-      if (!systemCalls) {
-        setError(t('noSystemCalls'));
-        return;
-      }
-      if (hasStartedRef.current) return;
-      if (
-        roundId === null &&
-        !GENRE_VALUES.includes(genreParam as Genre)
-      ) {
-        setIsLoading(false);
-        return;
-      }
-      hasStartedRef.current = true;
-      try {
-        const total = await systemCalls.getCardsPerRound();
-        setTotalCards(total);
-        if (roundId === null) {
-          // New solo round: one signature creates, starts and draws card one.
-          setTxStatus('Starting round…');
-          const solo = await systemCalls.createSoloRound(genreParam as Genre);
-          setRoundId(solo.roundId);
-          setRound(await systemCalls.getRound(solo.roundId));
-          setAnsweredCount(0);
-          setIsGameStarted(true);
-          showQuestion(solo.question, solo.startedAtMs);
-        } else {
-          // Resuming: read the current question without signing.
-          const roundData = await systemCalls.getRound(roundId);
-          setRound(roundData);
-          setIsGameStarted(true);
-          const current = await systemCalls.getQuestion(roundId);
-          setAnsweredCount(Math.max(0, roundData.next_card_index - 1));
-          showQuestion(current, null);
-        }
-      } catch (err) {
-        setError(err instanceof Error ? err.message : t('failedFetch'));
-      } finally {
-        setTxStatus(null);
-        setIsLoading(false);
-      }
-    };
-    fetchRoundData();
-    // Runs once per page load; `roundId` is set by this effect itself.
+    void fetchRoundData();
+    // A rejected signature must wait for an explicit retry.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [systemCalls]);
 
@@ -309,30 +296,6 @@ export default function SinglePlayerGame() {
   const submitAnswer = useCallback(
     async (answer: Answer, option: SongOption | null) => {
       if (!systemCalls || roundId === null) return;
-  const handleAnswer = useCallback(
-    async (option: SongOption) => {
-      if (!systemCalls || !roundId || !card || selectedOption !== null) return;
-      setSelectedOption(option);
-      setIsCardFlipped(true);
-      setCorrectOption(null);
-      setAnswerResult(null);
-
-      // Build the Answer variant that matches the question kind. Year options
-      // arrive as strings, so parse them safely before hitting the contract.
-      let answer: Answer;
-      if (questionKind === 'Artist') {
-        answer = Answer.artist(option.title);
-      } else if (questionKind === 'Year') {
-        const year = parseYearOption(option.title);
-        if (year === null) {
-          setError(`Invalid year option: ${option.title}`);
-          return;
-        }
-        answer = Answer.year(year);
-      } else {
-        answer = Answer.title(option.title);
-      }
-
       try {
         // Show "Submitting…" until the transaction is included in a ledger;
         // the contract, not the client clock, decides whether it was in time.
@@ -527,6 +490,11 @@ export default function SinglePlayerGame() {
         <p role="alert" className="text-red-500">
           {error}
         </p>
+        {systemCalls && !hasStartedRef.current && (
+          <button onClick={fetchRoundData} className="underline">
+            {t('retry')}
+          </button>
+        )}
         <button onClick={() => router.back()} className="underline">
           Go back
         </button>
@@ -564,8 +532,6 @@ export default function SinglePlayerGame() {
                 text: question.lyric,
                 title: correctOption?.title ?? '',
                 artist: correctOption?.artist ?? '',
-                      title: '',
-                      artist: '',
               },
             ]}
             isFlipped={isCardFlipped}

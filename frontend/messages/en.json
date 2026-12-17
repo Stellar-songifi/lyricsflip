@@ -313,6 +313,7 @@
     }
   },
   "singlePlayer": {
+    "retry": "Try again",
     "title": "Wager (Single Player)",
     "genreHeader": "Expert Difficulty",
     "optionsLabel": "Song options",

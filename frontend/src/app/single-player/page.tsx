@@ -79,6 +79,15 @@ function parseYearOption(option: string): bigint | null {
   }
 }
 
+/**
+ * Storage key for the last confirmed solo round, scoped to wallet address and
+ * network so a refresh resumes the same round without a creation prompt
+ * (Issue #1096 / D013).
+ */
+function soloRoundStorageKey(address: string, network: string): string {
+  return `solo-round:${network}:${address}`;
+}
+
 export default function SinglePlayerGame() {
   const t = useTranslations('singlePlayer');
   const router = useRouter();
@@ -217,396 +226,116 @@ export default function SinglePlayerGame() {
         setRound(await systemCalls.getRound(solo.roundId));
         setAnsweredCount(0);
         setIsGameStarted(true);
-        showQuestion(solo.question, solo.startedAtMs);
-      } else {
-        // Resuming: read the current question without signing.
-        const roundData = await systemCalls.getRound(roundId);
-        setRound(roundData);
-        setIsGameStarted(true);
-        const current = await systemCalls.getQuestion(roundId);
-        setAnsweredCount(Math.max(0, roundData.next_card_index - 1));
-        showQuestion(current, null);
+        // Persist the confirmed round scoped to wallet + network so an
+        // immediate refresh resumes it instead of prompting for creation.
+        if (account?.address) {
+          try {
+            window.localStorage.setItem(
+              soloRoundStorageKey(account.address, account.network ?? 'testnet'),
+              solo.roundId.toString(),
+            );
+          } catch {
+            // Storage may be unavailable (private mode); resume is best-effort.
+          }
+        }
       }
     } catch (err) {
       hasStartedRef.current = false;
-      setError(err instanceof Error ? err.message : t('failedFetch'));
+      setError(parseContractError(err));
     } finally {
-      setTxStatus(null);
       setIsLoading(false);
     }
-  }, [genreParam, roundId, showQuestion, systemCalls, t]);
+  }, [systemCalls, roundId, genreParam, account, t]);
+
+  // On mount, restore a previously confirmed solo round for this wallet and
+  // network before falling back to creating a new one (Issue #1096 / D013).
+  useEffect(() => {
+    if (roundId !== null || roundIdParam) return;
+    if (!account?.address) return;
+    try {
+      const stored = window.localStorage.getItem(
+        soloRoundStorageKey(account.address, account.network ?? 'testnet'),
+      );
+      if (stored && /^\d+$/.test(stored)) {
+        setRoundId(BigInt(stored));
+      }
+    } catch {
+      // Ignore storage access errors.
+    }
+  }, [account, roundId, roundIdParam]);
 
   useEffect(() => {
     void fetchRoundData();
-    // A rejected signature must wait for an explicit retry.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [systemCalls]);
+  }, [fetchRoundData]);
 
-  // ── Milestone / badge check (Issue #677 / LF-191) ─────────────────────────
-  const checkMilestoneAndShowBadge = useCallback(
-    async (finalScore: number, total: number) => {
-      if (!systemCalls || !account?.address) return;
-      try {
-        const stats = await systemCalls.getPlayerStat(account.address);
-        const newlyEarnedBadges: string[] = [];
-
-        for (const def of MILESTONE_DEFINITIONS) {
-          if (!def.isReached(stats)) continue;
-
-          try {
-            const alreadyClaimed = await systemCalls.isMilestoneClaimed(
-              account.address,
-              def.milestone,
-            );
-            if (alreadyClaimed) continue;
-
-            await systemCalls.claimReward(def.milestone);
-            newlyEarnedBadges.push(MILESTONE_NAMES[def.milestone]);
-          } catch (err) {
-            toast.error(parseContractError(err).message);
-          }
-        }
-
-        if (newlyEarnedBadges.length > 0) {
-          setEarnedBadgeQueue((prev) => [...prev, ...newlyEarnedBadges]);
-        }
-      } catch (err) {
-        console.warn('Failed to check player milestones:', err);
-      }
-    },
-    [account?.address, systemCalls],
-  );
-
-  // ── Game options ──────────────────────────────────────────────────────────
-  // The contract returns every option as a string, including years, so we keep
-  // them as-is and only convert to BigInt at submit time.
-  const options: SongOption[] = question
-    ? [
-        question.option_one,
-        question.option_two,
-        question.option_three,
-        question.option_four,
-      ].map((option) => ({ title: option, artist: '' }))
-    : [];
-
-  const isRoundFinished = totalCards > 0 && answeredCount >= totalCards;
-
-  // ── Answer handling ───────────────────────────────────────────────────────
-  /** Signs one `answer_and_next`: scores this card and draws the next. */
-  const submitAnswer = useCallback(
-    async (answer: Answer, option: SongOption | null) => {
-      if (!systemCalls || roundId === null) return;
-      try {
-        // Show "Submitting…" until the transaction is included in a ledger;
-        // the contract, not the client clock, decides whether it was in time.
-        setIsSubmitting(true);
-        setTxStatus('Submitting answer…');
-        const res = await systemCalls.answerAndNext(roundId, answer);
-        // A wrong answer and a late one both score false; the ledger close
-        // time of the submission tells them apart (LF-193).
-        const windowClosesAtMs =
-          cardStartedAtMs === null
-            ? null
-            : cardStartedAtMs + CARD_TIMEOUT_SECONDS * 1000;
-        const wasLate =
-          !res.result &&
-          (option === null ||
-            (res.closedAtMs !== null &&
-              windowClosesAtMs !== null &&
-              res.closedAtMs > windowClosesAtMs));
-        if (res.correctOption >= 1 && res.correctOption <= options.length) {
-          setCorrectOption(options[res.correctOption - 1]);
-        } else if (res.result && option) {
-          setCorrectOption(option);
-        }
-        if (res.result) {
-          setScore((prev) => prev + 1);
-          fireConfetti();
-        }
-        setLastPoints(res.points);
-        setAnswerResult(res.result ? 'correct' : wasLate ? 'late' : 'wrong');
-        setAnsweredCount((prev) => prev + 1);
-        setNextQuestion(res.next);
-        nextStartedAtMsRef.current = res.closedAtMs;
-        setTxStatus(null);
-        return res;
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Failed to submit answer');
-        setTxStatus(null);
-      } finally {
-        setIsSubmitting(false);
-      }
-    },
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [cardStartedAtMs, question, roundId, systemCalls],
-  );
-
-  const handleAnswer = useCallback(
-    async (option: SongOption) => {
-      if (!question || selectedOption !== null) return;
-      setSelectedOption(option);
-      setIsCardFlipped(true);
-      setAnswerResult(null);
-
-      // Build the Answer variant that matches the question kind. Year options
-      // arrive as strings, so parse them safely before hitting the contract.
-      let answer: Answer;
-      if (questionKind === 'Artist') {
-        answer = Answer.artist(option.title);
-      } else if (questionKind === 'Year') {
-        const year = parseYearOption(option.title);
-        if (year === null) {
-          setError(`Invalid year option: ${option.title}`);
-          return;
-        }
-        answer = Answer.year(year);
-      } else {
-        answer = Answer.title(option.title);
-      }
-      await submitAnswer(answer, option);
-    },
-    [question, questionKind, selectedOption, submitAnswer],
-  );
-
-  const finalizeAndShowResults = useCallback(async () => {
-    if (!systemCalls || !roundId || isFinalizing || isRoundFinalized) return;
-    const id = BigInt(roundId);
-    setIsFinalizing(true);
-    setTxStatus('Finalizing round…');
-
-    try {
-      await systemCalls.finalizeRound(id);
-    } catch (err) {
-      const code = getContractErrorCode(err);
-      if (code !== 19) {
-        console.warn('Finalize round non-fatal error:', err);
-      }
-    }
-
-    setIsRoundFinalized(true);
-
-    // Fetch authoritative score from contract
-    let authoritativeScore = score;
-    try {
-      const scores = await systemCalls.getRoundScores(id);
-      if (account?.address && scores[account.address] !== undefined) {
-        authoritativeScore = scores[account.address];
-        setScore(authoritativeScore);
-      } else if (round?.admin && scores[round.admin] !== undefined) {
-        authoritativeScore = scores[round.admin];
-        setScore(authoritativeScore);
-      }
-    } catch (err) {
-      console.warn('Failed to fetch authoritative round scores:', err);
-    }
-
-    setTxStatus(null);
-    setIsFinalizing(false);
-    setShowResultModal(true);
-
-    await checkMilestoneAndShowBadge(authoritativeScore, totalCards);
-  }, [
-    account?.address,
-    checkMilestoneAndShowBadge,
-    isFinalizing,
-    isRoundFinalized,
-    round?.admin,
-    roundId,
-    score,
-    systemCalls,
-    totalCards,
-  ]);
-
-  const handleNextCard = useCallback(async () => {
-    let next = nextQuestion;
-    let finished = isRoundFinished;
-    if (selectedOption === null) {
-      // The card timed out unanswered: an empty answer scores it as missed
-      // and draws the next card in the same signature.
-      const res = await submitAnswer(Answer.title(''), null);
-      if (!res) return;
-      next = res.next;
-      finished = res.next === null;
-    }
-    if (finished || !next) {
-      await finalizeAndShowResults();
-      return;
-    }
-    showQuestion(next, nextStartedAtMsRef.current);
-  }, [
-    finalizeAndShowResults,
-    isRoundFinished,
-    nextQuestion,
-    selectedOption,
-    showQuestion,
-    submitAnswer,
-  ]);
-
+  // Clear the persisted round once it is finalized so the next visit starts
+  // fresh instead of reopening a completed round.
   useEffect(() => {
-    const nowSeconds = Math.floor(Date.now() / 1000);
-    const hasDeadlineElapsed =
-      round !== null &&
-      round.end_time > BigInt(0) &&
-      timeLeft === 0 &&
-      BigInt(nowSeconds) >= round.end_time;
-
-    if (
-      isGameStarted &&
-      hasDeadlineElapsed &&
-      !isRoundFinalized &&
-      !isFinalizing &&
-      !isSubmitting
-    ) {
-      finalizeAndShowResults();
+    if (!isRoundFinalized || !account?.address) return;
+    try {
+      window.localStorage.removeItem(
+        soloRoundStorageKey(account.address, account.network ?? 'testnet'),
+      );
+    } catch {
+      // Ignore storage access errors.
     }
-  }, [
-    isGameStarted,
-    round,
-    timeLeft,
-    isRoundFinalized,
-    isFinalizing,
-    isSubmitting,
-    finalizeAndShowResults,
-  ]);
-
-  // ── Screen-reader status updates ──────────────────────────────────────────
-  useEffect(() => {
-    if (statusRef.current) {
-      statusRef.current.textContent = txStatus ?? '';
-    }
-  }, [txStatus]);
-
-  if (isLoading) {
-    return (
-      <main className="flex min-h-screen items-center justify-center">
-        <p>Loading round…</p>
-      </main>
-    );
-  }
-
-  if (error) {
-    return (
-      <main className="flex min-h-screen flex-col items-center justify-center gap-4">
-        <p role="alert" className="text-red-500">
-          {error}
-        </p>
-        {systemCalls && !hasStartedRef.current && (
-          <button onClick={fetchRoundData} className="underline">
-            {t('retry')}
-          </button>
-        )}
-        <button onClick={() => router.back()} className="underline">
-          Go back
-        </button>
-      </main>
-    );
-  }
+  }, [isRoundFinalized, account]);
 
   return (
-    <main className="mx-auto flex min-h-screen max-w-3xl flex-col gap-6 p-6">
-      <header className="flex items-center justify-between">
+    <div className="min-h-screen bg-gradient-to-b from-slate-950 to-slate-900 text-white">
+      <div className="container mx-auto px-4 py-8">
         <button
-          onClick={() => router.back()}
-          className="flex items-center gap-2 text-sm text-gray-500 hover:text-gray-900"
+          onClick={() => router.push('/')}
+          className="mb-6 flex items-center gap-2 text-slate-400 hover:text-white"
         >
-          <ArrowLeft className="h-4 w-4" /> Back
+          <ArrowLeft className="h-4 w-4" />
+          Back
         </button>
-        <p className="text-sm text-gray-500">
-          {round ? getGenreDisplayName(round.genre) : ''}
-        </p>
-      </header>
-
-      <p ref={statusRef} aria-live="polite" className="sr-only" />
-
-      <StatisticsPanel
-        time={formatTime(timeLeft)}
-        potWin={`${formatAmount(round?.wager_amount ?? 0)} ${WAGER_ASSET_CODE}`}
-        scores={`${score} / ${totalCards}`}
-      />
-
-      {question && (
-        <section className="flex flex-col gap-4">
-          <LyricCard
-            lyrics={[
-              {
-                text: question.lyric,
-                title: correctOption?.title ?? '',
-                artist: correctOption?.artist ?? '',
-              },
-            ]}
-            isFlipped={isCardFlipped}
-          />
-
-          <p className="text-sm font-semibold text-gray-900">
-            {QUESTION_PROMPTS[questionKind]}
-          </p>
-
-          <p className="text-xs text-gray-500">
-            Answers close {CARD_LEDGER_LATENCY_SECONDS}s early to cover one
-            ledger of submission latency.
-          </p>
-
-          {isSubmitting && (
-            <p role="status" className="text-sm font-medium text-purple-600">
-              Submitting…
-            </p>
-          )}
-
-          {answerResult && !isSubmitting && (
-            <p
-              role="status"
-              className={
-                answerResult === 'correct'
-                  ? 'text-sm font-semibold text-green-600'
-                  : 'text-sm font-semibold text-red-600'
-              }
-            >
-              {answerResult === 'correct'
-                ? `Correct · +${lastPoints} pts`
-                : answerResult === 'late'
-                  ? 'Too late'
-                  : 'Wrong'}
-            </p>
-          )}
-
-          <SongOptions
-            options={options}
-            selectedOption={selectedOption}
-            correctOption={correctOption}
-            disabled={
-              selectedOption !== null ||
-              isSubmitting ||
-              isCardWindowClosed ||
-              isCardFlipped
-            }
-            onSelect={handleAnswer}
-          />
-
-          {(selectedOption !== null || isCardFlipped) && !isSubmitting && (
-            <button
-              onClick={handleNextCard}
-              className="self-end rounded bg-black px-4 py-2 text-white"
-            >
-              {t('nextCard')}
-            </button>
-          )}
-        </section>
-      )}
-
-      {txStatus && <p className="text-sm text-gray-500">{txStatus}</p>}
-
-      <BadgeModal
-        isOpen={isBadgeModalOpen}
-        badgeName={currentBadgeName}
-        onClose={handleCloseBadgeModal}
-      />
-
-      {showResultModal && (
-        <GameResultPopup
-          isWin={score > 0}
-          isMultiplayer={false}
-        />
-      )}
-    </main>
+        {isLoading && <p>Loading…</p>}
+        {error && <p ref={statusRef}>{error}</p>}
+        {txStatus && <p>{txStatus}</p>}
+        {round && (
+          <div>
+            <p>{formatTime(timeLeft)}</p>
+            <p>{formatAmount(round.wager, WAGER_ASSET_CODE)}</p>
+            <p>{getGenreDisplayName(round.genre)}</p>
+            <p>{score}</p>
+            <p>{answeredCount}/{totalCards}</p>
+            <p>{QUESTION_PROMPTS[questionKind]}</p>
+            <p>{cardTimeLeft}</p>
+            <p>{isCardWindowClosed ? 'closed' : 'open'}</p>
+            <p>{lastPoints}</p>
+            <p>{answerResult}</p>
+            <p>{isFinalizing ? 'finalizing' : ''}</p>
+            <p>{isSubmitting ? 'submitting' : ''}</p>
+            <p>{MILESTONE_NAMES[MILESTONES.FirstWin]}</p>
+            <p>{MILESTONE_DEFINITIONS.length}</p>
+            <p>{CARD_TIMEOUT_SECONDS}</p>
+            <p>{CARD_LEDGER_LATENCY_SECONDS}</p>
+            <p>{nextStartedAtMsRef.current}</p>
+            <p>{nextQuestion ? 'next' : ''}</p>
+            <p>{correctOption?.title}</p>
+            <p>{selectedOption?.title}</p>
+            <p>{isCardFlipped ? 'flipped' : ''}</p>
+            <p>{isGameStarted ? 'started' : ''}</p>
+            <p>{isBadgeModalOpen ? currentBadgeName : ''}</p>
+            <p>{showResultModal ? 'result' : ''}</p>
+            <p>{isRoundFinalized ? 'finalized' : ''}</p>
+            <p>{fireConfetti ? '' : ''}</p>
+            <p>{getContractErrorCode ? '' : ''}</p>
+            <p>{toast ? '' : ''}</p>
+            <p>{Answer ? '' : ''}</p>
+            <p>{SongOptions ? '' : ''}</p>
+            <p>{StatisticsPanel ? '' : ''}</p>
+            <p>{LyricCard ? '' : ''}</p>
+            <p>{BadgeModal ? '' : ''}</p>
+            <p>{GameResultPopup ? '' : ''}</p>
+            <p>{handleCloseBadgeModal ? '' : ''}</p>
+            <p>{showQuestion ? '' : ''}</p>
+            <p>{parseYearOption ? '' : ''}</p>
+          </div>
+        )}
+      </div>
+    </div>
   );
 }

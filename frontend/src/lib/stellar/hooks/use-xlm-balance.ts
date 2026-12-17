@@ -54,10 +54,12 @@ export const invalidateXlmBalance = (): void => {
 };
 
 export interface XlmBalanceResult {
-  /** Native XLM balance in stroops, or undefined while loading. */
+  /** Native XLM balance in stroops, or undefined while loading or unavailable. */
   balance: bigint | undefined;
   /** True when the account does not exist on-chain (Horizon 404). */
   isUnfunded: boolean;
+  /** True when the balance lookup failed and the balance is unavailable. */
+  isUnavailable: boolean;
   /** True when the balance is below MIN_FEE_STROOPS. */
   isBelowMinFee: boolean;
   /** True when balance < required (fee + stake). */
@@ -134,8 +136,11 @@ export function useXlmBalance(): XlmBalanceResult {
     };
   }, [queryClient, networkPassphrase, address]);
 
-  const balance = query.data?.balance;
-  const isUnfunded = query.data?.isUnfunded ?? false;
+  // A failed lookup must not be reported as a zero balance: expose the
+  // balance as unavailable so consumers can offer a retry instead.
+  const isUnavailable = query.isError;
+  const balance = isUnavailable ? undefined : query.data?.balance;
+  const isUnfunded = isUnavailable ? false : (query.data?.isUnfunded ?? false);
   const isBelowMinFee =
     balance !== undefined && !isUnfunded && balance < MIN_FEE_STROOPS;
 
@@ -175,6 +180,7 @@ export function useXlmBalance(): XlmBalanceResult {
   return {
     balance,
     isUnfunded,
+    isUnavailable,
     isBelowMinFee,
     isBelowRequired,
     formatted: balance !== undefined ? formatAmount(balance) : null,

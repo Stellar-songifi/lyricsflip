@@ -221,10 +221,64 @@ fn lf160_edge_year_card_still_has_four_unique_options() {
 // D056 – sparse distractor pools
 // ---------------------------------------------------------------------------
 
-/// Case-folded bytes of a `soroban_sdk::String`, the comparison the contract
-/// uses to decide whether two options are really two different answers.
+/// Canonical form of a `soroban_sdk::String`: whitespace collapsed/trimmed,
+/// ASCII case-folded, and composed (NFC) so that display-equivalent labels
+/// compare equal. This mirrors the contract's canonicalization.
 fn folded(value: &String) -> std::vec::Vec<u8> {
-    value.to_bytes().iter().map(|b| b.to_ascii_lowercase()).collect()
+    let raw = value.to_bytes();
+    let mut collapsed: std::vec::Vec<u8> = std::vec::Vec::new();
+    let mut pending_space = false;
+    for b in raw.iter() {
+        let b = *b;
+        if b == b' ' || b == b'\t' || b == b'\n' || b == b'\r' {
+            if !collapsed.is_empty() {
+                pending_space = true;
+            }
+            continue;
+        }
+        if pending_space {
+            collapsed.push(b' ');
+            pending_space = false;
+        }
+        collapsed.push(b.to_ascii_lowercase());
+    }
+    // Compose common decomposed accent sequences (base + combining mark).
+    let mut out: std::vec::Vec<u8> = std::vec::Vec::new();
+    let mut i = 0usize;
+    while i < collapsed.len() {
+        if i + 1 < collapsed.len() && collapsed[i + 1] == 0xCC {
+            if i + 2 < collapsed.len() {
+                let composed: Option<&[u8]> = match (collapsed[i], collapsed[i + 2]) {
+                    (b'e', 0x81) => Some("é".as_bytes()),
+                    (b'a', 0x81) => Some("á".as_bytes()),
+                    (b'i', 0x81) => Some("í".as_bytes()),
+                    (b'o', 0x81) => Some("ó".as_bytes()),
+                    (b'u', 0x81) => Some("ú".as_bytes()),
+                    (b'n', 0x83) => Some("ñ".as_bytes()),
+                    _ => None,
+                };
+                if let Some(bytes) = composed {
+                    out.extend_from_slice(bytes);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(collapsed[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Returns the option at `index` (0..=3) of a question.
+fn option_at(q: &Question, index: u32) -> String {
+    match index {
+        0 => q.option_one.clone(),
+        1 => q.option_two.clone(),
+        2 => q.option_three.clone(),
+        3 => q.option_four.clone(),
+        _ => panic!("option index {index} out of range"),
+    }
 }
 
 /// Two cards that share the correct title: no pool of this catalogue can supply
@@ -333,6 +387,213 @@ fn d056_case_variant_distractors_are_not_counted_as_distinct() {
                 folded(&opts[i]),
                 folded(&opts[j]),
                 "options {i} and {j} are the same answer in another case"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// D057 – deduplicate equivalent answer labels
+// ---------------------------------------------------------------------------
+
+/// Distractors that differ only in case or whitespace must not be offered as
+/// separate choices: every offered label is distinguishable.
+#[test]
+fn d057_case_and_whitespace_variant_distractors_are_deduplicated() {
+    let (env, client, owner) = setup();
+    let titles = [
+        "Umbrella",
+        "  umbrella  ",
+        "UMBRELLA",
+        "Rolling in the Deep",
+        "rolling   in the   deep",
+        "Shape of You",
+        "Crazy in Love",
+    ];
+    for (i, title) in titles.iter().enumerate() {
+        client.add_card(
+            &owner,
+            &sample_card(
+                &env,
+                Genre::Pop,
+                &std::format!("D057 Artist {i}"),
+                title,
+                2000 + i as u64,
+            ),
+        );
+    }
+    client.set_cards_per_round(&owner, &1);
+
+    let card = client.get_card(&1);
+    let q = client.build_question_card(&card, &QuestionKind::Title);
+    let opts = [
+        q.option_one.clone(),
+        q.option_two.clone(),
+        q.option_three.clone(),
+        q.option_four.clone(),
+    ];
+    assert_four_unique_options_with_correct(&env, &q, &card.title);
+    for i in 0..4 {
+        for j in (i + 1)..4 {
+            assert_ne!(
+                folded(&opts[i]),
+                folded(&opts[j]),
+                "options {i} and {j} are display-equivalent labels"
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// D058 – verify shuffled answer alignment
+// ---------------------------------------------------------------------------
+
+/// Across varied ledger environments, the stored correct index must always
+/// resolve to the intended label on the underlying card.
+#[test]
+fn d058_correct_index_aligns_with_card_across_ledger_environments() {
+    let (env, client, owner) = setup();
+    seed_diverse_cards(&env, &client, &owner);
+    client.set_cards_per_round(&owner, &5);
+
+    let card = client.get_card(&1);
+    let environments: [(u32, u64); 4] = [
+        (0, 0),
+        (1, 1_000_000),
+        (42, 1_700_000_000),
+        (9_999, 2_000_000_000),
+    ];
+
+    for (seq, ts) in environments.iter() {
+        env.ledger().set_sequence_number(*seq);
+        env.ledger().set_timestamp(*ts);
+
+        let q = client.build_question_card(&card, &QuestionKind::Title);
+        assert_eq!(q.kind, QuestionKind::Title);
+        assert_four_unique_options_with_correct(&env, &q, &card.title);
+        let chosen = option_at(&q, q.correct_index);
+        assert_eq!(
+            folded(&chosen),
+            folded(&card.title),
+            "correct index {} does not point at the card title in env ({seq}, {ts})",
+            q.correct_index
+        );
+
+        let qa = client.build_question_card(&card, &QuestionKind::Artist);
+        let chosen_artist = option_at(&qa, qa.correct_index);
+        assert_eq!(
+            folded(&chosen_artist),
+            folded(&card.artist),
+            "correct index {} does not point at the card artist in env ({seq}, {ts})",
+            qa.correct_index
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// D059 – support artists shared across songs
+// ---------------------------------------------------------------------------
+
+/// Several tracks by the same artist must not let that artist occupy more than
+/// one choice in an artist question.
+#[test]
+fn d059_shared_artist_occupies_at_most_one_choice() {
+    let (env, client, owner) = setup();
+    // Three tracks by the same artist plus a few other artists.
+    for i in 0..3u64 {
+        client.add_card(
+            &owner,
+            &sample_card(
+                &env,
+                Genre::Pop,
+                "Shared Artist",
+                &std::format!("Shared Song {i}"),
+                2000 + i,
+            ),
+        );
+    }
+    for i in 0..4u64 {
+        client.add_card(
+            &owner,
+            &sample_card(
+                &env,
+                Genre::Pop,
+                &std::format!("Other Artist {i}"),
+                &std::format!("Other Song {i}"),
+                2010 + i,
+            ),
+        );
+    }
+    client.set_cards_per_round(&owner, &1);
+
+    let card = client.get_card(&1);
+    let q = client.build_question_card(&card, &QuestionKind::Artist);
+    assert_eq!(q.kind, QuestionKind::Artist);
+    assert_four_unique_options_with_correct(&env, &q, &card.artist);
+
+    let opts = [
+        q.option_one.clone(),
+        q.option_two.clone(),
+        q.option_three.clone(),
+        q.option_four.clone(),
+    ];
+    let shared = folded(&card.artist);
+    let occurrences = opts.iter().filter(|o| folded(o) == shared).count();
+    assert_eq!(
+        occurrences, 1,
+        "shared artist appears {occurrences} times among the choices"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// D060 – handle Unicode song labels
+// ---------------------------------------------------------------------------
+
+/// Composed and decomposed versions of an accented title are the same visible
+/// title and must not become two competing answers.
+#[test]
+fn d060_composed_and_decomposed_titles_are_not_competing_answers() {
+    let (env, client, owner) = setup();
+    // "Café" composed (U+00E9) and decomposed (e + U+0301).
+    let composed = "Caf\u{00E9}";
+    let decomposed = "Cafe\u{0301}";
+    let titles = [
+        composed,
+        decomposed,
+        "Caf\u{00E9} Deluxe",
+        "Cafe\u{0301} Deluxe",
+        "Sunrise",
+        "Moonlight",
+    ];
+    for (i, title) in titles.iter().enumerate() {
+        client.add_card(
+            &owner,
+            &sample_card(
+                &env,
+                Genre::Pop,
+                &std::format!("D060 Artist {i}"),
+                title,
+                2000 + i as u64,
+            ),
+        );
+    }
+    client.set_cards_per_round(&owner, &1);
+
+    let card = client.get_card(&1);
+    let q = client.build_question_card(&card, &QuestionKind::Title);
+    let opts = [
+        q.option_one.clone(),
+        q.option_two.clone(),
+        q.option_three.clone(),
+        q.option_four.clone(),
+    ];
+    assert_four_unique_options_with_correct(&env, &q, &card.title);
+    for i in 0..4 {
+        for j in (i + 1)..4 {
+            assert_ne!(
+                folded(&opts[i]),
+                folded(&opts[j]),
+                "options {i} and {j} are the same visible title"
             );
         }
     }

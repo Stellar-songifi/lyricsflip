@@ -16,6 +16,11 @@ import type {
 
 export type { Player, RoomData, RoomState, QuestionCard } from '@/types/realtime';
 
+export type LobbyConnectionStatus =
+  | 'connecting'
+  | 'connected'
+  | 'disconnected';
+
 export interface UseMultiplayerRoomProps {
   roomId: string;
   playerName: string;
@@ -36,6 +41,8 @@ export function useMultiplayerRoom({
 }: UseMultiplayerRoomProps) {
   const [roomData, setRoomData] = useState<RoomState | null>(null);
   const [isConnected, setIsConnected] = useState(false);
+  const [connectionStatus, setConnectionStatus] =
+    useState<LobbyConnectionStatus>('connecting');
   const [error, setError] = useState<string | null>(null);
   const [roundCompleted, setRoundCompleted] = useState<RoundCompletedPayload | null>(null);
   const socketRef = useRef<RoomSocket | null>(null);
@@ -62,6 +69,7 @@ export function useMultiplayerRoom({
     setCardHydrated(false);
     setRoomData(null);
     setRoundCompleted(null);
+    setConnectionStatus('connecting');
 
     const socket: RoomSocket = io(WS_URL, {
       auth: token ? { token } : undefined,
@@ -88,6 +96,7 @@ export function useMultiplayerRoom({
       const isReconnect = hasConnectedRef.current;
       hasConnectedRef.current = true;
       setIsConnected(true);
+      setConnectionStatus('connected');
       setError(null);
       // Re-join on every (re)connect so the server restores room membership.
       socket.emit('room:join', {
@@ -116,6 +125,12 @@ export function useMultiplayerRoom({
     });
     socket.on('connect_error', () => {
       if (!isActiveRoom()) return;
+      setIsConnected(false);
+      setConnectionStatus('disconnected');
+    });
+    socket.on('connect_error', () => {
+      setIsConnected(false);
+      setConnectionStatus('disconnected');
       setError('Failed to connect to the game server');
     });
 
@@ -287,3 +302,68 @@ export function useMultiplayerRoom({
     
 
 /* … truncated 367 chars — edit only what you need near the top … */
+    socket.on('time_update', ({ timeLeft }) =>
+      update((prev) => ({ ...prev, timeLeft })),
+    );
+    socket.on('new_lyric', ({ lyric, songOptions }) =>
+      update((prev) => ({ ...prev, currentLyric: lyric, songOptions })),
+    );
+    socket.on('room_error', ({ message }) => setError(message));
+
+    return () => {
+      socket.removeAllListeners();
+      socket.disconnect();
+      socketRef.current = null;
+    };
+  }, [roomId, playerName, effectivePlayerId, token]);
+
+  const ready = useCallback(() => {
+    socketRef.current?.emit('room:ready', { roomId });
+  }, [roomId]);
+
+  const submitAnswer = useCallback(
+    (answer: string, roundIndex?: number) => {
+      socketRef.current?.emit('answer:submitted', {
+        roomId,
+        answer,
+        roundIndex,
+      });
+    },
+    [roomId],
+  );
+
+  const selectSong = useCallback(
+    (songIndex: number) => {
+      socketRef.current?.emit('answer:submitted', {
+        roomId,
+        answer: String(songIndex),
+      });
+      socketRef.current?.emit('select_song', { roomId, songIndex });
+    },
+    [roomId],
+  );
+
+  const leaveRoom = useCallback(() => {
+    const socket = socketRef.current;
+    if (!socket) return;
+    socket.emit('room:leave', { roomId });
+    socket.emit('leave_room', { roomId });
+    socket.disconnect();
+    socketRef.current = null;
+    setIsConnected(false);
+    setConnectionStatus('disconnected');
+  }, [roomId]);
+
+  return {
+    roomData,
+    roomState: roomData,
+    isConnected,
+    connectionStatus,
+    error,
+    roundCompleted,
+    ready,
+    submitAnswer,
+    selectSong,
+    leaveRoom,
+  };
+}

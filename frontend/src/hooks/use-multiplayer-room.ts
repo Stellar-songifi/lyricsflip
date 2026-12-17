@@ -39,11 +39,14 @@ export function useMultiplayerRoom({
   const [error, setError] = useState<string | null>(null);
   const [roundCompleted, setRoundCompleted] = useState<RoundCompletedPayload | null>(null);
   const socketRef = useRef<RoomSocket | null>(null);
+  const hasConnectedRef = useRef(false);
 
   const effectivePlayerId = playerId || playerName;
 
   useEffect(() => {
     if (!roomId) return;
+
+    hasConnectedRef.current = false;
 
     const socket: RoomSocket = io(WS_URL, {
       auth: token ? { token } : undefined,
@@ -58,6 +61,8 @@ export function useMultiplayerRoom({
       setRoomData((prev) => (prev ? fn(prev) : prev));
 
     socket.on('connect', () => {
+      const isReconnect = hasConnectedRef.current;
+      hasConnectedRef.current = true;
       setIsConnected(true);
       setError(null);
       // Re-join on every (re)connect so the server restores room membership.
@@ -67,6 +72,11 @@ export function useMultiplayerRoom({
         username: playerName,
       });
       socket.emit('join_room', { roomId, playerName });
+      // On reconnect, request a fresh roster so stale/simulated membership is
+      // reconciled with the server's authoritative state (D017).
+      if (isReconnect) {
+        socket.emit('room:get_state', { roomId });
+      }
     });
 
     socket.on('disconnect', () => setIsConnected(false));

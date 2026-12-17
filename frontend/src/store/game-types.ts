@@ -13,6 +13,7 @@ export interface GameConfig {
   duration: string;
   odds: number;
   wagerAmount: number;
+  stakeStroops?: string;
 }
 
 export interface GameState {

@@ -216,3 +216,124 @@ fn lf160_edge_year_card_still_has_four_unique_options() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// D056 – sparse distractor pools
+// ---------------------------------------------------------------------------
+
+/// Case-folded bytes of a `soroban_sdk::String`, the comparison the contract
+/// uses to decide whether two options are really two different answers.
+fn folded(value: &String) -> std::vec::Vec<u8> {
+    value.to_bytes().iter().map(|b| b.to_ascii_lowercase()).collect()
+}
+
+/// Two cards that share the correct title: no pool of this catalogue can supply
+/// three distinct distractors, so the documented insufficient-pool result comes
+/// back. The default (mainnet) budget is reset before the call, so returning at
+/// all proves generation stopped inside it instead of reseeding forever.
+#[test]
+fn d056_sparse_pool_returns_the_documented_insufficient_pool_result() {
+    let (env, client, owner) = setup();
+    client.add_card(&owner, &sample_card(&env, Genre::Pop, "Solo", "Same Title", 2000));
+    let target = client.add_card(
+        &owner,
+        &sample_card(&env, Genre::Pop, "Duet", "Same Title", 2001),
+    );
+    let card = client.get_card(&target);
+    client.set_cards_per_round(&owner, &1);
+
+    env.cost_estimate().budget().reset_default();
+    assert_eq!(
+        client.try_build_question_card(&card, &QuestionKind::Title),
+        Err(Ok(Error::NotEnoughDistinctCards.into()))
+    );
+    assert_eq!(
+        client.try_build_question_card(&card, &QuestionKind::Artist),
+        Err(Ok(Error::NotEnoughDistinctCards.into()))
+    );
+}
+
+/// Six same-genre cards that all carry the correct title are a sparse sample,
+/// not a sparse catalogue: the pool widens to the rest of the cards, so the
+/// question is still answerable with four different options.
+#[test]
+fn d056_sparse_genre_sample_widens_before_claiming_a_shortfall() {
+    let (env, client, owner) = setup();
+    for i in 0..6u64 {
+        client.add_card(
+            &owner,
+            &sample_card(
+                &env,
+                Genre::Pop,
+                &std::format!("Pop Artist {i}"),
+                "Same Title",
+                2000 + i,
+            ),
+        );
+    }
+    for i in 0..4u64 {
+        client.add_card(
+            &owner,
+            &sample_card(
+                &env,
+                Genre::Rock,
+                &std::format!("Rock Artist {i}"),
+                &std::format!("Rock Title {i}"),
+                2010 + i,
+            ),
+        );
+    }
+    client.set_cards_per_round(&owner, &1);
+
+    let card = client.get_card(&1);
+    assert_eq!(card.title, String::from_str(&env, "Same Title"));
+    let q = client.build_question_card(&card, &QuestionKind::Title);
+    assert_four_unique_options_with_correct(&env, &q, &card.title);
+}
+
+/// Options that differ from each other only in letter case are one answer
+/// printed twice, so they never all reach the question.
+#[test]
+fn d056_case_variant_distractors_are_not_counted_as_distinct() {
+    let (env, client, owner) = setup();
+    let titles = [
+        "Umbrella",
+        "UMBRELLA",
+        "Rolling in the Deep",
+        "ROLLING IN THE DEEP",
+        "Shape of You",
+        "Crazy in Love",
+    ];
+    for (i, title) in titles.iter().enumerate() {
+        client.add_card(
+            &owner,
+            &sample_card(
+                &env,
+                Genre::Pop,
+                &std::format!("Case Artist {i}"),
+                title,
+                2000 + i as u64,
+            ),
+        );
+    }
+    client.set_cards_per_round(&owner, &1);
+
+    let card = client.get_card(&1);
+    let q = client.build_question_card(&card, &QuestionKind::Title);
+    let opts = [
+        q.option_one.clone(),
+        q.option_two.clone(),
+        q.option_three.clone(),
+        q.option_four.clone(),
+    ];
+    assert_four_unique_options_with_correct(&env, &q, &card.title);
+    for i in 0..4 {
+        for j in (i + 1)..4 {
+            assert_ne!(
+                folded(&opts[i]),
+                folded(&opts[j]),
+                "options {i} and {j} are the same answer in another case"
+            );
+        }
+    }
+}

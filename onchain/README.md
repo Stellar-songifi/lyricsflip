@@ -526,7 +526,7 @@ Every variant is currently referenced by the contract. The ones marked
 | 17 | `NonExistingCard` | No card with the given id |
 | 18 | `RoundNotReady` | `finalize_round` before all answers are in or the deadline has passed |
 | 19 | `RoundAlreadyFinalized` | Round was already finalized |
-| 20 | `NotEnoughDistinctCards` | `build_question_card` can't find 3 distinct distractors (fewer than 4 distinct values in the catalogue) |
+| 20 | `NotEnoughDistinctCards` | `build_question_card` finds <3 case-distinct distractors after pool widening |
 | 21 | `RoundFull` | Round already has `max_players` players |
 | 22 | `InvalidMaxPlayers` | `set_max_players` was called with a value below 2 |
 | 23 | `NftContractNotSet` | `claim_reward` before the owner set the NFT contract |

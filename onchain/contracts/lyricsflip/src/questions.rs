@@ -38,10 +38,18 @@ impl LyricsFlip {
     ///
     /// * Each attempt inspects at most `min(10, cards_count)` candidates.
     /// * Same-genre cards are consulted first so the wrong options stay
-    ///   plausible (they sound like the correct card).
-    /// * Every card is examined at most once across all attempts, so the loop
-    ///   always terminates; if fewer than 4 distinct values exist in the whole
-    ///   catalogue the call fails with `NotEnoughDistinctCards` instead.
+    ///   plausible (they sound like the correct card), and a same-genre sample
+    ///   that is too sparse to build options from widens to the catalogue
+    ///   before any shortfall is claimed (D056).
+    /// * Every candidate is examined at most once across all attempts, so the
+    ///   loop always terminates.
+    /// * Distractors are deduplicated with the same case fold as the correct
+    ///   answer, so four options are four different answers (D056).
+    ///
+    /// When the pool holds fewer than three values distinct from the correct one
+    /// the call stops with `Error::NotEnoughDistinctCards`: that is the
+    /// documented insufficient-pool result, and it means the question needs the
+    /// correct value plus three distractors to have four options at all.
     pub(crate) fn build_options_question(
         env: &Env,
         card: Card,
@@ -59,6 +67,10 @@ impl LyricsFlip {
             total.div_ceil(sample)
         };
 
+        // Values already offered, normalised the way `correct` is compared, so a
+        // case variant of a used option is not counted as a second answer.
+        let mut accepted: Vec<String> = Vec::new(env);
+        accepted.push_back(ascii_lower_string(env, &correct));
         let mut false_answers: Vec<String> = Vec::new(env);
         let mut attempt: u64 = 0;
         while false_answers.len() < 3 && attempt < max_attempts {
@@ -68,8 +80,8 @@ impl LyricsFlip {
                 let id = candidates.get((start + seen) as u32).unwrap();
                 let value = get_value(&Self::read_card(env, id));
                 let norm_value = ascii_lower_string(env, &value);
-                let norm_correct = ascii_lower_string(env, &correct);
-                if norm_value != norm_correct && !Self::contains_string(&false_answers, &value) {
+                if !Self::contains_string(&accepted, &norm_value) {
+                    accepted.push_back(norm_value);
                     false_answers.push_back(value);
                 }
                 seen += 1;
@@ -100,10 +112,10 @@ impl LyricsFlip {
     }
 
     /// Ordered card ids used to pick distractors for `card`: same-genre cards
-    /// (shuffled with the PRNG) first so wrong options stay plausible, then
-    /// every remaining card. Each card appears exactly once, so a question can
-    /// always be answered — or fail with `NotEnoughDistinctCards` —
-    /// without ever looping.
+    /// (shuffled with the PRNG) first so wrong options stay plausible, then the
+    /// rest of the catalogue. Each card appears exactly once, so a question can
+    /// always be answered, or fail with the documented `NotEnoughDistinctCards`
+    /// shortfall (D056), without ever looping.
     pub(crate) fn distractor_candidate_ids(env: &Env, card: &Card, cards_count: u64) -> Vec<u64> {
         let genre_index = Index::Genre(card.genre);
         let genre_len = Self::index_len(env, &genre_index) as u64;
@@ -118,12 +130,18 @@ impl LyricsFlip {
             }
         }
 
-        if candidates.len() < 4 && cards_count > candidates.len() as u64 {
-            let needed = core::cmp::min(cards_count, 10);
-            let shuffled_all = Self::get_random_numbers(env, needed, cards_count, false);
-            for id in shuffled_all.iter() {
-                if !candidates.contains(id) {
-                    candidates.push_back(id);
+        // D056: the genre sample is only a preference, never the whole pool. A
+        // sample that repeats the correct answer widens to the catalogue instead
+        // of reporting a shortfall the catalogue could cover. The top-up reads
+        // positions out of the `All` index, so ids of retired cards (LF-176) and
+        // gaps left by never-reused ids cannot end up in the pool.
+        let pool = core::cmp::min(cards_count, MAX_DISTRACTOR_SAMPLE);
+        if (candidates.len() as u64) < pool && cards_count > 0 {
+            let shuffled_all = Self::get_random_numbers(env, pool, cards_count, true);
+            for idx in shuffled_all.iter() {
+                let card_id = Self::index_get(env, &Index::All, idx as u32);
+                if !candidates.contains(card_id) {
+                    candidates.push_back(card_id);
                 }
             }
         }

@@ -764,8 +764,13 @@ stellar contract invoke \
 
 ### `build_question_card(env: Env, card: Card, kind: QuestionKind) -> QuestionCard`
 - Signer: none.
-- State changes: none; returns a shuffled multiple-choice prompt plus one correct answer and distractors.
-- Errors: `NotEnoughDistinctCards` if the catalogue lacks enough distinct candidates.
+- State changes: none; returns a shuffled multiple-choice prompt plus one correct answer and
+  distractors. Distractors come from a bounded walk of the candidate pool: same-genre cards are
+  sampled first, a sparse sample widens to the rest of the catalogue, and each card is examined at
+  most once, so the call terminates inside the default CPU budget instead of reseeding forever.
+- Errors: `NotEnoughDistinctCards` when the pool cannot offer three answers distinct from the
+  correct one after case folding. That is the documented insufficient-pool result: widen the
+  catalogue (or reuse an existing question) rather than retrying the call.
 - Events: none.
 - Example:
 

@@ -561,7 +561,10 @@ stellar contract invoke \
 
 ### `update_card(env: Env, caller: Address, card_id: u64, card: Card)`
 - Signer: admin wallet.
-- State changes: replaces the canonical card metadata and reindexes the card.
+- State changes: replaces the canonical card metadata and reindexes the card in
+  all seven index lists, including the decade/difficulty/genre+decade filter
+  indexes. Validation runs first, so a rejected edit changes no index and the
+  card keeps answering every lookup with its previous field values.
 - Errors: `DuplicateCard`, `InvalidCardTitle`, `InvalidCardArtist`, `InvalidCardLyrics`, `LyricsTooLong`, `InvalidCardYear`, `InvalidCardDifficulty`, admin authorization failures.
 - Errors: `DuplicateCard`, `CardInActiveRound` (LF-176: title/artist/year cannot change while a non-finalized round still references the card), validation failures, admin authorization failures.
 - Events: `CardUpdated { card_id, genre }`.

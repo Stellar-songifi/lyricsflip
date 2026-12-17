@@ -435,7 +435,11 @@ fn lf176_update_card_rejects_answer_change_on_live_round() {
 // ----------------------------------------------------------------------------
 
 /// Card ids currently stored in one index list.
-fn index_ids(env: &Env, contract: &Address, index: &crate::Index) -> std::vec::Vec<u64> {
+pub(super) fn index_ids(
+    env: &Env,
+    contract: &Address,
+    index: &crate::Index,
+) -> std::vec::Vec<u64> {
     env.as_contract(contract, || {
         let len = LyricsFlip::index_len(env, index);
         (0..len)

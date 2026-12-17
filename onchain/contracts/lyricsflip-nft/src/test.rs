@@ -78,6 +78,29 @@ fn token_ids_increment_across_mints() {
 }
 
 #[test]
+fn minting_same_milestone_twice_is_idempotent() {
+    let (env, client, _owner, minter) = setup();
+    let alice = Address::generate(&env);
+    let bob = Address::generate(&env);
+
+    let first = client.mint(&minter, &alice, &1u32);
+    let repeated = client.mint(&minter, &alice, &1u32);
+
+    assert_eq!(first, repeated, "repeat delivery returns the same badge");
+    assert_eq!(client.token_count(), 1);
+    assert_eq!(client.balance(&alice), 1);
+    assert_eq!(client.owner_of(&first), alice);
+    assert_eq!(client.token_kind(&first), 1u32);
+    assert_eq!(client.tokens_of_owner(&alice, &0, &50).len(), 1);
+
+    // A different milestone for the same holder, or the same milestone for
+    // another holder, still issues a distinct badge.
+    assert_eq!(client.mint(&minter, &alice, &2u32), 2);
+    assert_eq!(client.mint(&minter, &bob, &1u32), 3);
+    assert_eq!(client.token_count(), 3);
+}
+
+#[test]
 fn owner_of_unminted_token_fails() {
     let (_env, client, _owner, _minter) = setup();
     let result = client.try_owner_of(&999u128);
@@ -347,9 +370,9 @@ fn tokens_of_owner_pagination_works() {
     let (env, client, _owner, minter) = setup();
     let alice = Address::generate(&env);
 
-    // Mint 5 tokens to alice
-    for _ in 0..5u32 {
-        client.mint(&minter, &alice, &0u32);
+    // Mint 5 distinct milestones to alice
+    for kind in 0..5u32 {
+        client.mint(&minter, &alice, &kind);
     }
 
     // Page 1: start=0, limit=2
@@ -374,9 +397,9 @@ fn tokens_of_owner_limit_is_clamped_to_max_page() {
     let (env, client, _owner, minter) = setup();
     let alice = Address::generate(&env);
 
-    // Mint 3 tokens
-    for _ in 0..3u32 {
-        client.mint(&minter, &alice, &0u32);
+    // Mint 3 distinct milestones
+    for kind in 0..3u32 {
+        client.mint(&minter, &alice, &kind);
     }
 
     // Even with a huge limit, we only get 3 (the actual count)
@@ -527,8 +550,8 @@ fn upgrade_keeps_state_and_changes_version() {
 fn holder_can_burn_and_balance_is_decremented() {
     let (env, client, _owner, minter) = setup();
     let holder = Address::generate(&env);
-    let first = client.mint(&minter, &holder, &DEFAULT_KIND);
-    let second = client.mint(&minter, &holder, &DEFAULT_KIND);
+    let first = client.mint(&minter, &holder, &0u32);
+    let second = client.mint(&minter, &holder, &1u32);
 
     assert_eq!(client.balance(&holder), 2);
     client.burn(&holder, &first);

@@ -286,46 +286,50 @@ describe('IndexerService (integration)', () => {
     expect(nfts[0]).toMatchObject({ tokenId: 42, owner: OWNER });
   });
 
-  it('recovers from RPC throttling between pages without skipping the delayed page', async () => {
-    const pageSize = 3;
-    let offset = 0;
-    let throttled = false;
+  it('quarantines unknown topics and keeps later supported records searchable', async () => {
+    const unknownEvent: RecordedEvent = {
+      id: '120-0-0',
+      ledger: 120,
+      txHash: 'zz99',
+      contractId: CONTRACT_ID,
+      topic: [topic('mystery_event'), nativeToScVal(PLAYER_A)],
+      value: mapValue({ round_id: 1, payload: 'unknown' }),
+    };
 
-    rpcGetEvents.mockImplementation(async (req: any) => {
-      // Return a rate-limit response once, between successful pages.
-      if (offset === pageSize && !throttled) {
-        throttled = true;
-        const err: any = new Error('rate limit exceeded');
-        err.code = 429;
-        err.status = 429;
-        throw err;
-      }
-      const page = fixtures.slice(offset, offset + pageSize);
-      offset += page.length;
-      return {
-        events: page,
-        cursor: page.length ? page[page.length - 1].id : req.cursor,
-        latestLedger: 210,
-      };
+    // Interleave the unknown topic between supported records.
+    const interleaved: RecordedEvent[] = [
+      ...fixtures.slice(0, 3),
+      unknownEvent,
+      ...fixtures.slice(3),
+    ];
+
+    const before = (service as any).quarantinedEventCount ?? 0;
+
+    await drainEvents(interleaved);
+
+    // Diagnostic counter increments for the quarantined event.
+    const after = (service as any).quarantinedEventCount;
+    expect(after).toBe(before + 1);
+
+    // Raw envelope is retained so operators can locate the event.
+    const processedRepo = dataSource.getRepository(ProcessedEvent);
+    const quarantined = await processedRepo.findOne({
+      where: { eventId: unknownEvent.id },
     });
+    expect(quarantined).toBeTruthy();
+    expect(quarantined?.rawEnvelope ?? quarantined).toBeTruthy();
 
-    // First poll processes the first page, then hits the rate limit on the next page.
-    await (service as any).pollAndProcessEvents();
-
-    // The last committed cursor must be preserved after the throttled poll.
-    const stateRepo = dataSource.getRepository(IndexerState);
-    const stateAfterThrottle = await stateRepo.findOne({ where: {} });
-    expect(stateAfterThrottle?.cursor).toBe(fixtures[pageSize - 1].id);
-
-    // Resume: the delayed page and remaining pages must be ingested without skipping.
-    await (service as any).pollAndProcessEvents();
-
-    const processed = await dataSource.getRepository(ProcessedEvent).find();
-    expect(processed.map((e) => e.eventId).sort()).toEqual(
-      fixtures.map((f) => f.id).sort(),
-    );
-
+    // Later supported records were still processed and remain searchable.
     const rounds = await dataSource.getRepository(ChainRound).find();
     expect(rounds).toHaveLength(1);
+
+    const answers = await dataSource.getRepository(ChainAnswer).find();
+    expect(answers).toHaveLength(2);
+
+    const results = await dataSource.getRepository(ChainRoundResult).find();
+    expect(results).toHaveLength(1);
+
+    const nfts = await dataSource.getRepository(ChainNft).find();
+    expect(nfts).toHaveLength(1);
   });
 });

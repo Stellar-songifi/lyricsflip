@@ -20,7 +20,6 @@ import {
 } from './errors';
 import { useTxStore } from '@/store/tx-store';
 import { rpc } from '@stellar/stellar-sdk';
-import { useTxStore } from '../../store/tx-store';
 import { createConfig } from './stellar-config';
 
 const PUBLIC_PASSPHRASE = 'Public Global Stellar Network ; September 2015';
@@ -51,6 +50,28 @@ function retryDelayMs(attempt: number): number {
   const base = Math.min(2_000 * 2 ** attempt, 30_000);
   const jitter = base * 0.2 * (Math.random() * 2 - 1);
   return Math.round(base + jitter);
+}
+
+/**
+ * Tracks pending operations keyed by transaction hash so concurrent
+ * confirmations never overwrite each other's terminal status.
+ */
+const pendingByHash = new Map<string, string>();
+
+/**
+ * Resolves the store entry id for a transaction hash. When a hash is already
+ * tracked, returns the existing id so concurrent confirmations update their
+ * own entry rather than sharing or overwriting status.
+ */
+function trackPending(hash: string, txId: string): string {
+  const existing = pendingByHash.get(hash);
+  if (existing) return existing;
+  pendingByHash.set(hash, txId);
+  return txId;
+}
+
+function releasePending(hash: string): void {
+  pendingByHash.delete(hash);
 }
 
 export interface ManagedTxOptions {
@@ -102,6 +123,7 @@ export async function withManagedTx<T>(
   const toastId = toast.loading(`${label} — waiting for signature…`);
 
   let lastError: unknown;
+  let trackedHash: string | undefined;
 
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
@@ -119,7 +141,9 @@ export async function withManagedTx<T>(
       if (expired()) throw new Error(expiryMessage);
 
       const hash = signed.hash().toString('hex');
-      store.updateTx(txId, { hash });
+      trackedHash = hash;
+      const entryId = trackPending(hash, txId);
+      store.updateTx(entryId, { hash });
       let result: T;
       try {
         const sent = await assembled.send();
@@ -141,7 +165,8 @@ export async function withManagedTx<T>(
       }
 
       // Update store with final hash and success status
-      store.updateTx(txId, { status: 'success', hash });
+      store.updateTx(entryId, { status: 'success', hash });
+      releasePending(hash);
 
       toast.success(`${label} — confirmed`, {
         id: toastId,
@@ -202,6 +227,7 @@ export async function withManagedTx<T>(
       // Permanent failure
       const { message } = parseContractError(err, errors);
       store.updateTx(txId, { status: 'failed', error: message });
+      if (trackedHash) releasePending(trackedHash);
       toast.error(`${label} — failed: ${message}`, { id: toastId });
       // Return the decoded cause to callers so their UI can show the same
       // specific contract failure as the transaction toast.
@@ -212,6 +238,7 @@ export async function withManagedTx<T>(
   // Exhausted retries
   const { message } = parseContractError(lastError, errors);
   store.updateTx(txId, { status: 'failed', error: message });
+  if (trackedHash) releasePending(trackedHash);
   toast.error(`${label} — failed after ${maxRetries} retries: ${message}`, {
     id: toastId,
   });

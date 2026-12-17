@@ -434,3 +434,90 @@ fn answer_after_card_window_is_scored_as_wrong() {
     assert!(round.is_completed);
     assert_eq!(round.end_time, 10 + CARD_ANSWER_WINDOW_SECONDS + 1);
 }
+
+// ---------------------------------------------------------------------------
+// D054 – one shared release-year range, and an import that cannot half-apply
+// ---------------------------------------------------------------------------
+
+#[test]
+fn d054_import_rejects_a_future_year_and_identifies_the_row() {
+    let (env, client, owner) = setup();
+    let ceiling = 1970 + NOW / 31_556_952;
+    assert_eq!(
+        env.as_contract(&client.address, || LyricsFlip::catalog_year_ceiling(&env)),
+        ceiling
+    );
+
+    let mut cards = Vec::new(&env);
+    cards.push_back(card_n(&env, Genre::Pop, 0));
+    cards.push_back(sample_card(
+        &env,
+        Genre::Pop,
+        "Boundary Artist",
+        "Boundary Title",
+        ceiling,
+    ));
+    cards.push_back(sample_card(
+        &env,
+        Genre::Rock,
+        "Future Artist",
+        "Future Title",
+        ceiling + 1,
+    ));
+
+    assert_eq!(
+        client.try_add_cards(&owner, &cards),
+        Err(Ok(Error::InvalidCardYear.into()))
+    );
+    // The rejected row identifies itself by position and by the year that broke
+    // the policy, and the catalog is left at its previous size.
+    assert_eq!(
+        env.as_contract(&client.address, || {
+            LyricsFlip::rejected_import_row(&env, &cards)
+        }),
+        Some((2u32, ceiling + 1))
+    );
+    assert_eq!(client.get_cards_count(), 0);
+    assert_eq!(client.get_genre_card_count(&Genre::Pop), 0);
+    assert_eq!(client.get_genre_card_count(&Genre::Rock), 0);
+
+    // Both ends of the shared range are accepted by the import layer.
+    let mut accepted = Vec::new(&env);
+    accepted.push_back(sample_card(
+        &env,
+        Genre::Jazz,
+        "Boundary Artist",
+        "Boundary Title",
+        ceiling,
+    ));
+    accepted.push_back(sample_card(
+        &env,
+        Genre::Jazz,
+        "Oldest Artist",
+        "Oldest Title",
+        MIN_CARD_YEAR,
+    ));
+    assert_eq!(client.add_cards(&owner, &accepted).len(), 2);
+    assert_eq!(client.get_cards_count(), 2);
+
+    assert!(LyricsFlip::is_accepted_year(&env, ceiling));
+    assert!(!LyricsFlip::is_accepted_year(&env, ceiling + 1));
+    assert!(!LyricsFlip::is_accepted_year(&env, MIN_CARD_YEAR - 1));
+
+    // The round decade filter reads the same range, so it rejects the decade the
+    // catalog policy cannot produce a card for.
+    let decade = ceiling / 10 * 10;
+    assert!(LyricsFlip::is_accepted_year(&env, decade));
+    assert_eq!(
+        client.try_create_round_with_filter(
+            &owner,
+            &crate::RoundFilter {
+                genre: None,
+                decade: Some(decade + 10),
+            },
+            &None,
+            &Vec::new(&env),
+        ),
+        Err(Ok(Error::InvalidDecade.into()))
+    );
+}

@@ -164,6 +164,32 @@ impl LyricsFlip {
 
     // ---- Internal helpers ----
 
+    /// D054: the upper bound of the accepted release-year range, derived from
+    /// the ledger timestamp so a card cannot be dated into the future. Every
+    /// validation layer (single-card validation, batch import, the round decade
+    /// filter and the year distractors) reads the range here instead of
+    /// re-deriving it, so they cannot disagree about which years are legal.
+    pub(crate) fn catalog_year_ceiling(env: &Env) -> u64 {
+        1970 + env.ledger().timestamp() / SECONDS_PER_YEAR
+    }
+
+    /// D054: whether `year` is inside the accepted catalog range.
+    pub(crate) fn is_accepted_year(env: &Env, year: u64) -> bool {
+        year >= MIN_CARD_YEAR && year <= Self::catalog_year_ceiling(env)
+    }
+
+    /// D054: the first row of an import batch whose year is outside the shared
+    /// catalog policy, as `(row index, year)`. A rejected import names the row
+    /// it choked on rather than stopping halfway through the batch.
+    pub(crate) fn rejected_import_row(env: &Env, cards: &Vec<Card>) -> Option<(u32, u64)> {
+        for (row, card) in cards.iter().enumerate() {
+            if !Self::is_accepted_year(env, card.year) {
+                return Some((row as u32, card.year));
+            }
+        }
+        None
+    }
+
     pub(crate) fn validate_card(env: &Env, card: &Card) {
         if card.title.is_empty() {
             panic_with_error!(env, Error::InvalidCardTitle);
@@ -179,8 +205,7 @@ impl LyricsFlip {
         if card.lyrics.len() > MAX_LYRICS_LEN {
             panic_with_error!(env, Error::LyricsTooLong);
         }
-        let current_year = 1970 + env.ledger().timestamp() / SECONDS_PER_YEAR;
-        if card.year < MIN_CARD_YEAR || card.year > current_year {
+        if !Self::is_accepted_year(env, card.year) {
             panic_with_error!(env, Error::InvalidCardYear);
         }
         if !(1..=3).contains(&card.difficulty) {
@@ -482,6 +507,21 @@ pub(crate) fn add_cards(env: Env, caller: Address, cards: Vec<Card>) -> Vec<u64>
     LyricsFlip::assert_admin(&env, &caller);
     if cards.len() > MAX_CARDS_PER_BATCH {
         panic_with_error!(env, Error::BatchTooLarge);
+    }
+    // D054: validate the whole batch before the first index write, so a row
+    // outside the year policy rejects the import instead of importing the rows
+    // above it, and report the rejected row and its year.
+    if let Some((row, year)) = LyricsFlip::rejected_import_row(&env, &cards) {
+        CardImportRejected {
+            row,
+            year,
+            total: cards.len(),
+        }
+        .publish(&env);
+        panic_with_error!(env, Error::InvalidCardYear);
+    }
+    for card in cards.iter() {
+        LyricsFlip::validate_card(&env, &card);
     }
     let mut ids: Vec<u64> = Vec::new(&env);
     for card in cards.iter() {

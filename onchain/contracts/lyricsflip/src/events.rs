@@ -69,6 +69,21 @@ pub struct CardAdded {
     pub genre: Genre,
 }
 
+/// D054: emitted by `add_cards` right before it rejects a batch whose release
+/// year is outside the catalog policy. The call then panics, so the event only
+/// reaches diagnostic consumers; it identifies the rejected row and the year
+/// that broke the policy instead of leaving a bare `InvalidCardYear` behind.
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct CardImportRejected {
+    #[topic]
+    pub row: u32,
+    #[topic]
+    pub year: u64,
+    /// Rows in the rejected batch.
+    pub total: u32,
+}
+
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RoundCancelled {

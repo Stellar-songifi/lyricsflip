@@ -150,7 +150,9 @@ impl LyricsFlip {
         // question never offers an impossible year. Widen the offset tier when
         // clamping leaves fewer than 3 distinct values, and fall back to a
         // deterministic sweep of the valid range as a last resort.
-        let current_year = 1970 + env.ledger().timestamp() / SECONDS_PER_YEAR;
+        // D054: the range comes from the catalog policy helper, so the year
+        // options can never drift from the years `validate_card` accepts.
+        let current_year = Self::catalog_year_ceiling(env);
         let min_year = MIN_CARD_YEAR as i64;
         let max_year = current_year as i64;
 

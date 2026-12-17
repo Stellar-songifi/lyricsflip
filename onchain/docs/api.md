@@ -544,8 +544,11 @@ stellar contract invoke \
 ### `add_cards(env: Env, caller: Address, cards: Vec<Card>) -> Vec<u64>`
 - Signer: admin wallet.
 - State changes: inserts a batch of cards.
-- Errors: `BatchTooLarge` and validation failures.
-- Events: per-card `CardAdded` events.
+- Errors: `BatchTooLarge` and validation failures. A row whose `year` is outside
+  the shared catalog range (`cards::catalog_year_ceiling`) rejects the whole
+  batch with `InvalidCardYear`, so no card of the batch is imported.
+- Events: per-card `CardAdded` events; `CardImportRejected { row, year, total }`
+  as a diagnostic when the batch is rejected on the year policy.
 - Example:
 
 ```bash

@@ -26,8 +26,8 @@ mod test_budget;
 
 pub use errors::Error;
 pub use events::{
-    AnswerSubmitted, AnswerWindowUpdated, CardAdded, CardDrawn, CardRemoved, CardRevealed,
-    CardUpdated, CardsPerRoundUpdated, ContractUpgraded, EscrowContractUpdated,
+    AnswerSubmitted, AnswerWindowUpdated, CardAdded, CardDrawn, CardImportRejected, CardRemoved,
+    CardRevealed, CardUpdated, CardsPerRoundUpdated, ContractUpgraded, EscrowContractUpdated,
     LobbyTimeoutUpdated, MaxPlayersUpdated, MilestoneReset, NftContractUpdated,
     OwnershipTransferStarted, OwnershipTransferred, Paused, PlayerReady, RewardClaimed,
     RoleUpdated, RoundBufferUpdated, RoundCancelled, RoundCompleted, RoundCreated,

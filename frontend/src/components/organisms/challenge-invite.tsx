@@ -30,7 +30,7 @@ export default function ChallengeInvite({
   const inviteCode = round.round_id.toString();
   const inviteLink =
     typeof window !== 'undefined'
-      ? `${window.location.origin}/multiplayer/${inviteCode}${
+      ? `${window.location.origin}/multiplayer?roundId=${inviteCode}${
           privateCode ? `#invite=${encodeURIComponent(privateCode)}` : ''
         }`
       : '';

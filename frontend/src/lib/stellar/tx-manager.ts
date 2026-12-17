@@ -18,6 +18,8 @@ import {
   LYRICSFLIP_ERRORS,
   parseContractError,
 } from './errors';
+import { useTxStore } from '@/store/tx-store';
+import { rpc } from '@stellar/stellar-sdk';
 import { useTxStore } from '../../store/tx-store';
 import { createConfig } from './stellar-config';
 
@@ -109,8 +111,34 @@ export async function withManagedTx<T>(
       store.updateTx(txId, { status: 'pending' });
       toast.loading(`${label} — submitting…`, { id: toastId });
 
-      const sent = await assembled.send();
-      const hash = sent.sendTransactionResponse?.hash;
+      const signed = assembled.signed;
+      if (!signed) throw new Error('Missing signed transaction.');
+      const maxTime = Number(signed.timeBounds?.maxTime ?? 0);
+      const expired = () => maxTime > 0 && Date.now() > maxTime * 1000;
+      const expiryMessage = 'Transaction expired. Retry to sign a fresh transaction.';
+      if (expired()) throw new Error(expiryMessage);
+
+      const hash = signed.hash().toString('hex');
+      store.updateTx(txId, { hash });
+      let result: T;
+      try {
+        const sent = await assembled.send();
+        result = sent.result;
+      } catch (submissionError) {
+        const server = new rpc.Server(assembled.options.rpcUrl, {
+          allowHttp: assembled.options.allowHttp,
+        });
+        const receipt = await server.pollTransaction(hash);
+        if (receipt.status === 'SUCCESS' && receipt.returnValue) {
+          result = assembled.options.parseResultXdr(receipt.returnValue);
+        } else if (receipt.status === 'FAILED') {
+          throw new Error('The submitted transaction failed on the ledger.');
+        } else if (expired()) {
+          throw new Error(expiryMessage);
+        } else {
+          throw submissionError;
+        }
+      }
 
       // Update store with final hash and success status
       store.updateTx(txId, { status: 'success', hash });
@@ -135,7 +163,7 @@ export async function withManagedTx<T>(
         );
       }
 
-      return sent.result;
+      return result;
     } catch (err) {
       lastError = err;
 

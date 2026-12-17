@@ -70,12 +70,13 @@ test.describe('Multiplayer lobby flow', () => {
       // Wait for the lobby/room page — it should contain a round ID or invite link
       await pageA.waitForURL(/multiplayer\/\w+|round\/\w+|lobby\/\w+/i, { timeout: 30_000 });
       const lobbyUrl = pageA.url();
-      const roundIdMatch = /\/(\w{8,})(?:\/|$)/.exec(lobbyUrl);
+      const roundIdMatch = /\/multiplayer\/(\d+)$/.exec(new URL(lobbyUrl).pathname);
       const roundId = roundIdMatch?.[1] ?? '';
       expect(roundId.length).toBeGreaterThan(0);
 
       // ── 3. Player B connects and joins via URL ───────────────────────────
-      await pageB.goto('/');
+      await pageB.goto(`/multiplayer?roundId=${roundId}${new URL(lobbyUrl).hash}`);
+      await expect(pageB.getByPlaceholderText('Enter Round ID')).toHaveValue(roundId);
       await pageB
         .getByRole('button', { name: /connect.*wallet|sign.*in/i })
         .first()
@@ -84,7 +85,8 @@ test.describe('Multiplayer lobby flow', () => {
         pageB.getByText(PLAYER_B_ADDRESS.slice(0, 6), { exact: false }),
       ).toBeVisible({ timeout: 15_000 });
 
-      await pageB.goto(lobbyUrl);
+      await pageB.getByRole('button', { name: /join round/i }).click();
+      await expect(pageB).toHaveURL(lobbyUrl);
       const joinBtn = pageB
         .getByRole('button', { name: /join/i })
         .first();

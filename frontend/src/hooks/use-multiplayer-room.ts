@@ -16,6 +16,11 @@ import type {
 
 export type { Player, RoomData, RoomState, QuestionCard } from '@/types/realtime';
 
+export type LobbyConnectionStatus =
+  | 'connecting'
+  | 'connected'
+  | 'disconnected';
+
 export interface UseMultiplayerRoomProps {
   roomId: string;
   playerName: string;
@@ -36,6 +41,8 @@ export function useMultiplayerRoom({
 }: UseMultiplayerRoomProps) {
   const [roomData, setRoomData] = useState<RoomState | null>(null);
   const [isConnected, setIsConnected] = useState(false);
+  const [connectionStatus, setConnectionStatus] =
+    useState<LobbyConnectionStatus>('connecting');
   const [error, setError] = useState<string | null>(null);
   const [roundCompleted, setRoundCompleted] = useState<RoundCompletedPayload | null>(null);
   const socketRef = useRef<RoomSocket | null>(null);
@@ -44,6 +51,8 @@ export function useMultiplayerRoom({
 
   useEffect(() => {
     if (!roomId) return;
+
+    setConnectionStatus('connecting');
 
     const socket: RoomSocket = io(WS_URL, {
       auth: token ? { token } : undefined,
@@ -59,6 +68,7 @@ export function useMultiplayerRoom({
 
     socket.on('connect', () => {
       setIsConnected(true);
+      setConnectionStatus('connected');
       setError(null);
       // Re-join on every (re)connect so the server restores room membership.
       socket.emit('room:join', {
@@ -69,10 +79,15 @@ export function useMultiplayerRoom({
       socket.emit('join_room', { roomId, playerName });
     });
 
-    socket.on('disconnect', () => setIsConnected(false));
-    socket.on('connect_error', () =>
-      setError('Failed to connect to the game server'),
-    );
+    socket.on('disconnect', () => {
+      setIsConnected(false);
+      setConnectionStatus('disconnected');
+    });
+    socket.on('connect_error', () => {
+      setIsConnected(false);
+      setConnectionStatus('disconnected');
+      setError('Failed to connect to the game server');
+    });
 
     // Spec server events
     socket.on('room:state', (state) => setRoomData(state));
@@ -201,17 +216,10 @@ export function useMultiplayerRoom({
     );
     socket.on('room_error', ({ message }) => setError(message));
 
-    // Fallback mock data so the lobby stays usable when the backend is down.
-    const fallbackTimer = setTimeout(() => {
-      setRoomData((prev) => prev ?? { ...mockRoomData, id: roomId });
-      setIsConnected(true);
-    }, 2000);
-
     return () => {
       socket.removeAllListeners();
       socket.disconnect();
       socketRef.current = null;
-      clearTimeout(fallbackTimer);
     };
   }, [roomId, playerName, effectivePlayerId, token]);
 
@@ -248,12 +256,15 @@ export function useMultiplayerRoom({
     socket.emit('leave_room', { roomId });
     socket.disconnect();
     socketRef.current = null;
+    setIsConnected(false);
+    setConnectionStatus('disconnected');
   }, [roomId]);
 
   return {
     roomData,
     roomState: roomData,
     isConnected,
+    connectionStatus,
     error,
     roundCompleted,
     ready,

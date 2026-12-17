@@ -5,15 +5,16 @@ import { Button } from '@/components/atoms/button';
 import { GENRE_VALUES, type Genre } from '@/lib/stellar/types';
 import { useStellar } from '@/lib/stellar/hooks/use-stellar';
 import { generateInviteCode } from '@/lib/stellar/client';
+import {
+  getContractErrorCode,
+  LyricsFlipErrorCode,
+} from '@/lib/stellar/errors';
+import { useTranslations } from 'next-intl';
 import { ArrowLeft } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
 import { getGenreDisplayName } from '@/lib/stellar/genres';
-import {
-  formatAmount,
-  LOBBY_PAGE_SIZE,
-  WAGER_ASSET_CODE,
-} from '@/lib/utils';
+import { formatAmount, LOBBY_PAGE_SIZE, WAGER_ASSET_CODE } from '@/lib/utils';
 import { useOpenRounds, type OpenRound } from '@/hooks/use-open-rounds';
 import { useProfileStore } from '@/store/use-profile-store';
 
@@ -31,6 +32,8 @@ export default function MultiplayerLobbyPage() {
   const { systemCalls, account, connect } = useStellar();
   const [genre, setGenre] = useState<Genre>(GENRE_VALUES[0]);
   const [roundId, setRoundId] = useState('');
+  const [invalidId, setInvalidId] = useState(false);
+  const [joining, setJoining] = useState(false);
   const [inviteCode, setInviteCode] = useState('');
   const [isPrivate, setIsPrivate] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -96,9 +99,16 @@ export default function MultiplayerLobbyPage() {
     try {
       // LF-305: private rounds carry their invite code in the URL fragment.
       const code = isPrivate ? generateInviteCode() : undefined;
-      const id = await systemCalls.createRound(genre, undefined, undefined, code);
+      const id = await systemCalls.createRound(
+        genre,
+        undefined,
+        undefined,
+        code,
+      );
       await openRounds.refresh();
-      router.push(code ? `/multiplayer/${id}#invite=${code}` : `/multiplayer/${id}`);
+      router.push(
+        code ? `/multiplayer/${id}#invite=${code}` : `/multiplayer/${id}`,
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : t('failedCreate'));
     } finally {
@@ -106,18 +116,57 @@ export default function MultiplayerLobbyPage() {
     }
   };
 
-  const handleJoinRound = () => {
-    if (!/^\d+$/.test(roundId.trim())) {
-      setError(t('invalidRoundId'));
+  const handleJoinRound = async () => {
+    const digits = roundId.trim();
+    if (
+      !/^\d+$/.test(digits) ||
+      BigInt(digits) > BigInt('18446744073709551615')
+    ) {
+      setInvalidId(true);
       return;
     }
 
-    const code = inviteCode.trim();
-    router.push(
-      code
-        ? `/multiplayer/${roundId.trim()}#invite=${encodeURIComponent(code)}`
-        : `/multiplayer/${roundId.trim()}`,
-    );
+    setError(null);
+    setJoining(true);
+    try {
+      if (!account) {
+        await connect();
+        return;
+      }
+      if (!systemCalls) {
+        setError(t('systemNotInit'));
+        return;
+      }
+      const id = BigInt(digits);
+      const code = inviteCode.trim();
+      const [round, players] = await Promise.all([
+        systemCalls.getRound(id),
+        systemCalls.getRoundPlayers(id),
+      ]);
+      if (
+        !round.is_started &&
+        !round.is_completed &&
+        !round.is_cancelled &&
+        !players.includes(account.address)
+      ) {
+        await systemCalls.joinRound(id, code || undefined);
+      }
+      router.push(
+        code
+          ? `/multiplayer/${id}#invite=${encodeURIComponent(code)}`
+          : `/multiplayer/${id}`,
+      );
+    } catch (err) {
+      setError(
+        getContractErrorCode(err) === LyricsFlipErrorCode.RoundFull
+          ? t('roundFull')
+          : err instanceof Error
+            ? err.message
+            : t('joinFailed'),
+      );
+    } finally {
+      setJoining(false);
+    }
   };
 
   const handleJoinFromList = async (entry: OpenRound) => {
@@ -160,10 +209,7 @@ export default function MultiplayerLobbyPage() {
 
   return (
     <div className="container mx-auto px-4 py-8 mt-16 md:mt-24">
-      <button
-        onClick={() => router.push('/')}
-        className="mb-4 min-h-[44px]"
-      >
+      <button onClick={() => router.push('/')} className="mb-4 min-h-[44px]">
         <ArrowLeft className="h-4 w-4 mr-2" />
         {t('back')}
       </button>
@@ -214,11 +260,23 @@ export default function MultiplayerLobbyPage() {
             inputMode="numeric"
             aria-label="Round ID"
             value={roundId}
-            onChange={(e) => setRoundId(e.target.value)}
+            aria-invalid={invalidId}
+            aria-describedby={invalidId ? 'round-id-error' : undefined}
+            disabled={joining}
+            onChange={(e) => {
+              setRoundId(e.target.value);
+              setInvalidId(false);
+            }}
             placeholder="Enter Round ID"
             className="w-full px-4 py-3 border rounded mb-4 min-h-[44px] text-sm"
           />
+          {invalidId && (
+            <p id="round-id-error" role="alert">
+              {t('invalidRoundId')}
+            </p>
+          )}
           <input
+            disabled={joining}
             type="text"
             aria-label="Invite code"
             value={inviteCode}
@@ -228,7 +286,7 @@ export default function MultiplayerLobbyPage() {
           />
           <Button
             onClick={handleJoinRound}
-            disabled={!roundId}
+            disabled={!roundId || joining}
             className="w-full min-h-[44px]"
           >
             {t('joinRound')}
@@ -237,7 +295,10 @@ export default function MultiplayerLobbyPage() {
       </div>
 
       {/* Open rounds */}
-      <section className="mx-auto mt-12 max-w-3xl" aria-labelledby="open-rounds-heading">
+      <section
+        className="mx-auto mt-12 max-w-3xl"
+        aria-labelledby="open-rounds-heading"
+      >
         <div className="mb-4 flex items-center justify-between">
           <h2 id="open-rounds-heading" className="text-xl font-bold">
             Open rounds
@@ -266,7 +327,8 @@ export default function MultiplayerLobbyPage() {
               {visibleRounds.map((entry) => {
                 const id = entry.round.round_id.toString();
                 const isOwner = entry.round.admin === account?.address;
-                const isPlayer = !!account && entry.players.includes(account.address);
+                const isPlayer =
+                  !!account && entry.players.includes(account.address);
                 const isBusy = busyRoundId === id;
 
                 return (
@@ -276,8 +338,7 @@ export default function MultiplayerLobbyPage() {
                   >
                     <div className="text-sm">
                       <p className="font-semibold">
-                        Round {id} ·{' '}
-                        {getGenreDisplayName(entry.round.genre)}
+                        Round {id} · {getGenreDisplayName(entry.round.genre)}
                       </p>
                       <p className="text-gray-500">
                         {entry.playerCount}/{entry.maxPlayers} players ·{' '}
@@ -306,11 +367,7 @@ export default function MultiplayerLobbyPage() {
                         disabled={isBusy}
                         className="min-h-[44px]"
                       >
-                        {isBusy
-                          ? 'Joining…'
-                          : isPlayer
-                            ? 'Open'
-                            : 'Join'}
+                        {isBusy ? 'Joining…' : isPlayer ? 'Open' : 'Join'}
                       </Button>
                     </div>
                   </li>
@@ -349,7 +406,11 @@ export default function MultiplayerLobbyPage() {
         )}
       </section>
 
-      {errorState && <p className="text-red-500 mt-4 text-center">{errorState}</p>}
+      {errorState && (
+        <p role="alert" className="text-red-500 mt-4 text-center">
+          {errorState}
+        </p>
+      )}
     </div>
   );
 }

@@ -3,7 +3,12 @@
 # contract with `add_cards`, skipping cards that are already present.
 #
 # Usage:
-#   ./scripts/seed-cards.sh [network]   (default: testnet)
+#   ./scripts/seed-cards.sh [network] [--plan]   (default network: testnet)
+#
+#   --plan   read-only estimate: validates the catalogue, reports card count,
+#            network, deployment and signer address, and what remains to be
+#            written. Submits no transactions and writes no local state, so it
+#            is safe to run before the signer is funded.
 #
 # Environment:
 #   STELLAR_IDENTITY                    funded Stellar CLI identity (default: me)
@@ -19,7 +24,16 @@
 
 set -euo pipefail
 
-NETWORK="${1:-testnet}"
+NETWORK="testnet"
+PLAN=0
+for arg in "$@"; do
+  case "${arg}" in
+    --plan) PLAN=1 ;;
+    -*) echo "ERROR: unknown option ${arg}" >&2; exit 1 ;;
+    *) NETWORK="${arg}" ;;
+  esac
+done
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ONCHAIN_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${ONCHAIN_DIR}/.." && pwd)"
@@ -146,8 +160,8 @@ if [[ -f "${PROGRESS_FILE}" ]]; then
   while IFS= read -r key; do
     [[ -n "${key}" ]] && DONE["${key}"]=1
   done <"${PROGRESS_FILE}"
-  log "Resuming from ${PROGRESS_FILE} (${#DONE[@]} card(s) already recorded)"
-else
+  ((PLAN)) || log "Resuming from ${PROGRESS_FILE} (${#DONE[@]} card(s) already recorded)"
+elif ((PLAN == 0)); then
   mkdir -p "${PROGRESS_DIR}"
   : >"${PROGRESS_FILE}"
 fi
@@ -166,6 +180,16 @@ done
 CARDS=("${REMAINING[@]}")
 
 BATCH_TOTAL=$(((${#CARDS[@]} + BATCH_SIZE - 1) / BATCH_SIZE))
+
+if ((PLAN)); then
+  log "PLAN (read-only): no transactions will be submitted and no local state written."
+  log "Network: ${NETWORK}"
+  log "Contract: ${CONTRACT_ID}"
+  log "Signer: ${OWNER_ADDRESS} (identity: ${IDENTITY})"
+  log "Catalogue: ${CARD_COUNT} card(s); already recorded: ${RESUMED}; to write: ${#CARDS[@]} card(s) in ${BATCH_TOTAL} batch(es)"
+  exit 0
+fi
+
 ADDED=0
 DUPLICATES=0
 FAILED=0

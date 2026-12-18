@@ -251,7 +251,10 @@ if [[ -f "${DEPLOYMENT_FILE}" ]] && command -v jq &>/dev/null; then
   if [[ -n "$(git -C "${REPO_ROOT}" status --porcelain -- onchain 2>/dev/null || true)" ]]; then
     log "WARNING: onchain/ has uncommitted changes; ${SOURCE_REV} does not exactly describe these WASM builds."
   fi
-  log "Updating ${DEPLOYMENT_FILE}…"
+  # #1207: stage the new record and promote it only once it is complete, so an
+  # interrupted run leaves the previous deployment in place for clients.
+  STAGED_FILE="${REPO_ROOT}/deployments/${NETWORK}.pending.json"
+  log "Staging ${STAGED_FILE}…"
   jq --arg g "${LYRICSFLIP_CONTRACT_ID}" \
      --arg e "${ESCROW_CONTRACT_ID}" \
      --arg n "${NFT_CONTRACT_ID}" \
@@ -263,7 +266,14 @@ if [[ -f "${DEPLOYMENT_FILE}" ]] && command -v jq &>/dev/null; then
      '.lyricsflip = $g | .lyricsflipEscrow = $e | .lyricsflipNft = $n | .deployedAt = $d
       | .commit = $rev
       | .wasm = ((.wasm // {}) + {lyricsflip: $gs, lyricsflipEscrow: $es, lyricsflipNft: $ns})' \
-     "${DEPLOYMENT_FILE}" > "${DEPLOYMENT_FILE}.tmp" && mv "${DEPLOYMENT_FILE}.tmp" "${DEPLOYMENT_FILE}"
+     "${DEPLOYMENT_FILE}" > "${STAGED_FILE}"
+
+  # Promote only if every required component is recorded (#1207). On failure
+  # the active manifest is untouched and the staged file is kept.
+  if ! node "${REPO_ROOT}/deployments/promote.cjs" "${NETWORK}"; then
+    log "ERROR: staged deployment record was not promoted; ${DEPLOYMENT_FILE} is unchanged."
+    exit 1
+  fi
 fi
 
 log "Done!"

@@ -27,4 +27,11 @@ frontend reads them as defaults, so a change here changes what clients use.
 
   Exit codes: `0` digest matches, `1` mismatch or no digest recorded, `2` usage error.
 
+- **Promote** (`promote.cjs`): a deployment writes its new record to
+  `<network>.pending.json` first. `promote.cjs <network>` replaces the active
+  `<network>.json` with it only if the lyricsflip, NFT and escrow IDs, their
+  WASM digests and the source `commit` are all recorded. Otherwise it leaves
+  the active manifest untouched, so clients keep the previous complete
+  deployment. Pending files are git-ignored.
+
 - Repeatable check: `node --test deployments/`

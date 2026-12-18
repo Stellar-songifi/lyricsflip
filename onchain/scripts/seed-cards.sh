@@ -10,6 +10,7 @@
 #   LYRICSFLIP_CONTRACT_ID /            contract to seed; falls back to
 #   NEXT_PUBLIC_LYRICSFLIP_CONTRACT_ID  frontend/.env.local
 #   LOCAL_RPC_URL                       RPC endpoint for the `local` network
+#   SEED_CARDS_JSON                     alternate catalogue file (used by tests)
 #
 # Prerequisites:
 #   • deploy.sh has already been run (or the contract id is exported).
@@ -23,7 +24,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ONCHAIN_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${ONCHAIN_DIR}/.." && pwd)"
 FRONTEND_ENV="${REPO_ROOT}/frontend/.env.local"
-CARDS_JSON="${REPO_ROOT}/seed/songs.json"
+CARDS_JSON="${SEED_CARDS_JSON:-${REPO_ROOT}/seed/songs.json}"
 BATCH_SIZE=20
 
 IDENTITY="${STELLAR_IDENTITY:-me}"
@@ -93,11 +94,31 @@ log "Caller: ${OWNER_ADDRESS}"
 CARD_COUNT="$(jq 'length' "${CARDS_JSON}")"
 log "Found ${CARD_COUNT} songs in seed/songs.json"
 
-# difficulty is a required Card field (1–3) and must be present in the seed
-# file; the JSON Schema in seed/songs.schema.json enforces this in CI.
-if ! jq -e 'all(.[]; (.difficulty | type == "number") and .difficulty >= 1 and .difficulty <= 3)' \
-    "${CARDS_JSON}" >/dev/null; then
-  echo "ERROR: every song needs an integer difficulty between 1 and 3." >&2
+# Preflight: validate every record before the first transaction. The rules
+# mirror seed/songs.schema.json, and each failing row is reported by its
+# 1-based position in the file. Any failure aborts before a write is sent.
+PREFLIGHT_ERRORS="$(jq -r '
+  to_entries[] | .key as $i | .value as $s
+  | if ($s | type) != "object" then "row \($i + 1): not an object"
+    else
+      [
+        (if ($s.genre | type == "number" and . == floor and . >= 0 and . <= 12) then empty else "genre" end),
+        (if ($s.artist | type == "string" and length >= 1 and length <= 200) then empty else "artist" end),
+        (if ($s.title | type == "string" and length >= 1 and length <= 200) then empty else "title" end),
+        (if ($s.year | type == "number" and . == floor and . >= 1800 and . <= 2026) then empty else "year" end),
+        (if ($s.difficulty | type == "number" and . == floor and . >= 1 and . <= 3) then empty else "difficulty" end),
+        (if ($s.lyrics | type == "string" and length >= 1 and length <= 1000) then empty else "lyrics" end),
+        (if ($s.source | type == "string" and length >= 1) then empty else "source" end),
+        (if ($s.license | type == "string" and length >= 1) then empty else "license" end)
+      ] as $bad
+      | select($bad | length > 0)
+      | "row \($i + 1) (\($s.title // "untitled")): invalid " + ($bad | join(", "))
+    end
+' "${CARDS_JSON}")"
+
+if [[ -n "${PREFLIGHT_ERRORS}" ]]; then
+  echo "${PREFLIGHT_ERRORS}" >&2
+  echo "ERROR: seed catalogue failed preflight validation; no transactions were submitted." >&2
   exit 1
 fi
 

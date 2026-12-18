@@ -1,7 +1,7 @@
 import { Copy, Lightbulb, X } from 'lucide-react';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { useTranslations } from 'next-intl';
+import { useLocale, useTranslations } from 'next-intl';
 import type { Round } from '@/lib/stellar/types';
 import { formatAmount, WAGER_ASSET_CODE } from '@/lib/utils';
 
@@ -24,13 +24,15 @@ export default function ChallengeInvite({
   inviteCode: privateCode,
 }: ChallengeInviteProps) {
   const t = useTranslations('challengeInvite');
+  const locale = useLocale();
   const router = useRouter();
   const [isCopied, setIsCopied] = useState(false);
 
   const inviteCode = round.round_id.toString();
+  // The sender's locale travels with the link so the invitee sees the same language.
   const inviteLink =
     typeof window !== 'undefined'
-      ? `${window.location.origin}/multiplayer?roundId=${inviteCode}${
+      ? `${window.location.origin}/multiplayer?roundId=${inviteCode}&locale=${encodeURIComponent(locale)}${
           privateCode ? `#invite=${encodeURIComponent(privateCode)}` : ''
         }`
       : '';

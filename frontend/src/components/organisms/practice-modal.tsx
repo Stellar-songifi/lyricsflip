@@ -178,7 +178,7 @@ export function PracticeModal() {
         {/* Timer bar */}
         <div className="w-full h-1.5 bg-gray-100 rounded-full overflow-hidden">
           <div
-            className={`h-full rounded-full transition-all duration-1000 ${
+            className={`h-full rounded-full transition-all duration-1000 motion-reduce:transition-none ${
               timeLeft <= 5 ? 'bg-red-500' : 'bg-purple-500'
             }`}
             style={{ width: state.revealed ? '0%' : `${(timeLeft / CARD_TIME) * 100}%` }}

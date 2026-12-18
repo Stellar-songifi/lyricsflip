@@ -478,6 +478,11 @@ export const AdminCards = () => {
                     onChange={(e) => setSearch(e.target.value)}
                     className="mb-3"
                 />
+                {search.trim() && (
+                    <p role="status" className="text-sm text-gray-600 mb-2">
+                        Showing {filteredCatalogue.length} of {catalogue.length} loaded cards matching &quot;{search.trim()}&quot;.
+                    </p>
+                )}
                 {filteredCatalogue.length === 0 ? (
                     <p className="text-sm text-gray-600">{catalogue.length === 0 ? "No cards yet." : "No cards match your search."}</p>
                 ) : (

@@ -179,6 +179,9 @@ is_duplicate_error() {
   grep -Eqi 'DuplicateCard|Error\(Contract, #31\)|duplicate card' <<<"$1"
 }
 
+# Card payloads travel as a single quoted argument. They are never built into
+# a command string or passed through eval, so quotes, backslashes, apostrophes
+# and line breaks in lyrics reach the contract exactly as stored in the seed.
 invoke() {
   local method="$1" arg_name="$2" value="$3"
   stellar contract invoke \

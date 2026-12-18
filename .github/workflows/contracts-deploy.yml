@@ -42,6 +42,9 @@ jobs:
     env:
       NETWORK: testnet
       DEPLOYMENT_FILE: deployments/testnet.json
+      # #1207: metadata is staged here while the deployment runs and promoted
+      # to DEPLOYMENT_FILE only after the smoke test passes.
+      STAGED_FILE: deployments/testnet.pending.json
       # Expected contract version after migrate (LF-157). Bump alongside the
       # contract's `version()` constant.
       EXPECTED_VERSION: '2'
@@ -171,13 +174,17 @@ jobs:
             done
           fi
 
+          # #1207: stage the game/NFT metadata in the pending record. Clients
+          # read $DEPLOYMENT_FILE, so it stays on the previous complete
+          # deployment until the pending record is promoted (after smoke test).
           jq --arg game "$GAME_ID" --arg nft "$NFT_ID" --arg escrow "$ESCROW_ID" \
              --arg tag "${GITHUB_REF_NAME}" --arg commit "${GITHUB_SHA}" \
              --arg at "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
              --arg gameSha "$GAME_SHA" --arg nftSha "$NFT_SHA" \
              '.lyricsflip = $game | .lyricsflipNft = $nft | .lyricsflipEscrow = $escrow
               | .tag = $tag | .commit = $commit | .deployedAt = $at
-              | .wasm = {lyricsflip: $gameSha, lyricsflipNft: $nftSha}' \
+              | .wasm = ((.wasm // {}) + {lyricsflip: $gameSha, lyricsflipNft: $nftSha})' \
+             "$DEPLOYMENT_FILE" > "$STAGED_FILE"
           # LF-364: escrow has its own lifecycle, so deploy it whenever the
           # record has no escrow ID (even if game/nft already exist), otherwise
           # keep its WASM in sync with the workspace build.
@@ -205,7 +212,7 @@ jobs:
              '.lyricsflip = $game | .lyricsflipEscrow = $escrow | .lyricsflipNft = $nft
               | .tag = $tag | .commit = $commit | .deployedAt = $at
               | .wasm = ((.wasm // {}) + {lyricsflip: $gameSha, lyricsflipEscrow: $escrowSha, lyricsflipNft: $nftSha})' \
-             "$DEPLOYMENT_FILE" > tmp.json && mv tmp.json "$DEPLOYMENT_FILE"
+             "$STAGED_FILE" > tmp.json && mv tmp.json "$STAGED_FILE"
 
           {
             echo "### Testnet deployment"
@@ -223,7 +230,10 @@ jobs:
           CARDS_JSON: /tmp/lyricsflip-cards.json
         run: |
           set -euo pipefail
-          GAME_ID=$(jq -r '.lyricsflip' "$DEPLOYMENT_FILE")
+          # Read the pending record while the deployment is in flight (#1207).
+          RECORD_FILE="$DEPLOYMENT_FILE"
+          [[ -f "$STAGED_FILE" ]] && RECORD_FILE="$STAGED_FILE"
+          GAME_ID=$(jq -r '.lyricsflip' "$RECORD_FILE")
 
           count=$(stellar contract invoke --id "$GAME_ID" --source deployer --network "$NETWORK" \
             -- get_cards_count | tr -d '"[:space:]')
@@ -257,9 +267,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          GAME_ID=$(jq -r '.lyricsflip' "$DEPLOYMENT_FILE")
-          NFT_ID=$(jq -r '.lyricsflipNft' "$DEPLOYMENT_FILE")
-          ESCROW_ID=$(jq -r '.lyricsflipEscrow // ""' "$DEPLOYMENT_FILE")
+          # Verify the pending record while it is in flight (#1207).
+          RECORD_FILE="$DEPLOYMENT_FILE"
+          [[ -f "$STAGED_FILE" ]] && RECORD_FILE="$STAGED_FILE"
+          GAME_ID=$(jq -r '.lyricsflip' "$RECORD_FILE")
+          NFT_ID=$(jq -r '.lyricsflipNft' "$RECORD_FILE")
+          ESCROW_ID=$(jq -r '.lyricsflipEscrow // ""' "$RECORD_FILE")
           version=$(stellar contract invoke --id "$GAME_ID" --source deployer --network "$NETWORK" \
             -- version | tr -d '"[:space:]')
           [[ "$version" == "$EXPECTED_VERSION" ]] || {
@@ -288,6 +301,21 @@ jobs:
               exit 1
             }
           echo "Smoke test OK: version=$version cards=$cards escrow=$ESCROW_ID"
+      - name: Promote verified deployment record (#1207)
+        if: github.event_name != 'schedule' || steps.contracts.outputs.needs_deploy == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The active record only changes once the staged record's game and
+          # NFT instances are confirmed on-chain (the smoke test covered escrow).
+          if [[ ! -f "$STAGED_FILE" ]]; then
+            echo "No staged record; $DEPLOYMENT_FILE is already current"
+            exit 0
+          fi
+          out=$(DEPLOYMENT_FILE="$STAGED_FILE" bash .github/scripts/check-recorded-contracts.sh)
+          echo "$out"
+          grep -qx 'missing=false' <<<"$out"
+          node deployments/promote.cjs testnet
       - name: Attach WASM files to the release
         if: startsWith(github.ref, 'refs/tags/')
         env:

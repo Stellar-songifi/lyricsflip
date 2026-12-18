@@ -3,8 +3,8 @@ import { ConfigService } from '@nestjs/config';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { DataSource } from 'typeorm';
-import { ChainRound, ChainRoundResult } from '../entities/indexer-state.entity';
-import { scValToNative } from '@stellar/stellar-sdk';
+import { ChainRound, ChainRoundPlayer } from '../entities/indexer-state.entity';
+import { rpc, scValToNative } from '@stellar/stellar-sdk';
 import { LeaderboardService } from '../../leaderboard/providers/leaderboard.service';
 // LF-340: the indexer derives Wager rows from escrow contract events.
 import { WagerService } from '../../wager/provider/wager.service';
@@ -154,6 +154,9 @@ export class IndexerService implements OnModuleInit {
   private readonly maxRateLimitRetries = 5;
   private readonly rateLimitBaseDelayMs = 250;
 
+  private readonly progress = new Map<string, number>();
+  private readonly startingLedgers = new Map<string, number>();
+  private readonly cursors = new Map<string, string>();
   private lastLedger: number | null = null;
   private latestLedger: number | null = null;
   private errorCount = 0;
@@ -207,7 +210,6 @@ export class IndexerService implements OnModuleInit {
       for (const contractId of contractIds) {
         await this.pollAndProcessEvents(rpcServerUrl, contractId);
       }
-
     } catch (error) {
       this.logger.error(
         `Error during event indexing: ${error.message}`,
@@ -305,6 +307,13 @@ export class IndexerService implements OnModuleInit {
           contractId,
           cursor,
         );
+        if (typeof page?.latestLedger === 'number') {
+          this.latestLedger = Math.max(
+            this.latestLedger ?? 0,
+            page.latestLedger,
+          );
+          this.lastPollAt = new Date();
+        }
         const records: any[] = page?.records ?? [];
 
         for (const event of records) {
@@ -327,6 +336,13 @@ export class IndexerService implements OnModuleInit {
         if (nextCursor) {
           cursor = nextCursor;
           await this.persistCheckpoint(contractId, cursor);
+        }
+        const processed = records.length
+          ? records[records.length - 1].ledger
+          : page?.latestLedger;
+        if (typeof processed === 'number') {
+          this.progress.set(contractId, processed);
+          this.lastLedger = Math.min(...this.progress.values());
         }
         hasMore = Boolean(nextCursor) && records.length > 0;
       }
@@ -362,6 +378,9 @@ export class IndexerService implements OnModuleInit {
    */
   private isSupportedTopic(topic: string): boolean {
     const supported = new Set<string>([
+      'round_created',
+      'round_joined',
+      'player_ready',
       ...Object.values(IndexerDomainEvents),
       ...Object.values(EscrowEventNames),
     ]);
@@ -375,6 +394,42 @@ export class IndexerService implements OnModuleInit {
   private async processEvent(event: any, contractId: string): Promise<void> {
     const topic = this.extractEventTopic(event);
     switch (topic) {
+      case 'round_created':
+      case 'round_joined':
+      case 'player_ready': {
+        const roundId = String(scValToNative(event.topic[1]));
+        const address = String(scValToNative(event.topic[2]));
+        const metadata = { ledger: event.ledger, txHash: event.txHash };
+        if (topic === 'player_ready') {
+          await this.dataSource.manager.update(
+            ChainRoundPlayer,
+            { roundId, player: address },
+            { ready: true, ...metadata },
+          );
+        } else {
+          const insert = this.dataSource.createQueryBuilder().insert();
+          const projection =
+            topic === 'round_created'
+              ? insert
+                  .into(ChainRound)
+                  .values({
+                    roundId,
+                    admin: address,
+                    createdLedger: event.ledger,
+                    ...metadata,
+                  })
+              : insert
+                  .into(ChainRoundPlayer)
+                  .values({
+                    roundId,
+                    player: address,
+                    joinedLedger: event.ledger,
+                    ...metadata,
+                  });
+          await projection.orIgnore().execute();
+        }
+        break;
+      }
       case IndexerDomainEvents.ROUND_JOINED:
       case IndexerDomainEvents.ROUND_STARTED:
       case IndexerDomainEvents.ROUND_COMPLETED:
@@ -422,7 +477,7 @@ export class IndexerService implements OnModuleInit {
     if (checkpoint?.cursor) {
       return checkpoint.cursor;
     }
-    return this.currentCursor;
+    return this.cursors.get(contractId) ?? null;
   }
 
   /**
@@ -432,8 +487,9 @@ export class IndexerService implements OnModuleInit {
     contractId: string,
     cursor: string,
   ): Promise<void> {
-    this.currentCursor = cursor;
     await this.saveCheckpoint(contractId, cursor);
+    this.cursors.set(contractId, cursor);
+    this.currentCursor = cursor;
   }
 
   /**
@@ -468,7 +524,9 @@ export class IndexerService implements OnModuleInit {
       return true;
     }
     const message = String(error?.message ?? '').toLowerCase();
-    return message.includes('rate limit') || message.includes('too many requests');
+    return (
+      message.includes('rate limit') || message.includes('too many requests')
+    );
   }
 
   private async fetchEventPage(
@@ -476,8 +534,30 @@ export class IndexerService implements OnModuleInit {
     contractId: string,
     cursor: string | null,
   ): Promise<any> {
-    // Existing RPC fetch implementation.
-    return { records: [], cursor: null };
+    const server = new rpc.Server(rpcServerUrl, {
+      allowHttp: rpcServerUrl.startsWith('http://'),
+    });
+    const filters: rpc.Api.EventFilter[] = [
+      { type: 'contract', contractIds: [contractId] },
+    ];
+    const options = { filters, limit: this.pageLimit };
+    if (!cursor && !this.startingLedgers.has(contractId)) {
+      const start =
+        this.configService.get<number>('soroban.startLedger') ??
+        (await server.getLatestLedger()).sequence;
+      this.startingLedgers.set(contractId, start);
+    }
+    const page = cursor
+      ? await server.getEvents({ ...options, cursor })
+      : await server.getEvents({
+          ...options,
+          startLedger: this.startingLedgers.get(contractId),
+        });
+    return {
+      records: page.events,
+      cursor: page.cursor,
+      latestLedger: page.latestLedger,
+    };
   }
 
   private async loadCursorFromStorage(): Promise<void> {

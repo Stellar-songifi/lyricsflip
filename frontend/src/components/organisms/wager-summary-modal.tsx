@@ -8,6 +8,7 @@ import { useEffect, useState } from 'react';
 import { GENRE_MAPPING, GenreKey } from './wager-modal';
 import { WagerDetails } from '@/store';
 import { WAGER_ASSET_CODE, formatAmount, parseAmountToStroops } from '@/lib/utils';
+import { createConfig } from '@/lib/stellar/stellar-config';
 
 export interface WagerSummaryContentProps extends WagerDetails {
   walletBalance?: string | null;
@@ -20,8 +21,19 @@ export function WagerSummaryContent({
   wagerAmount,
   potentialWin,
   stakeStroops: customStakeStroops,
+  assetCode,
+  network,
+  contractId,
 }: WagerSummaryContentProps) {
   const { balance, formatted: walletBalance } = useXlmBalance();
+  const config = createConfig();
+  const displayAsset = assetCode || WAGER_ASSET_CODE;
+  const displayNetwork = network || config.networkPassphrase;
+  const displayContractId =
+    contractId ||
+    config.lyricsflipEscrowContractId ||
+    config.lyricsflipContractId ||
+    'Not configured';
   const displayGenre = genre
     ? GENRE_MAPPING[genre as GenreKey]?.display || genre
     : 'Unknown';
@@ -29,6 +41,8 @@ export function WagerSummaryContent({
   const stakeStroops = customStakeStroops
     ? BigInt(customStakeStroops)
     : parseAmountToStroops(wagerAmount);
+  const formattedStake = formatAmount(stakeStroops);
+  const formattedStroops = formatAmount(stakeStroops, 0);
 
   const remainingBalance =
     balance !== undefined
@@ -64,30 +78,42 @@ export function WagerSummaryContent({
         <div className="flex justify-between text-sm">
           <span className="text-muted-foreground">Wager Stake:</span>
           <span className="font-bold text-foreground">
-            {wagerAmount} {WAGER_ASSET_CODE}{' '}
+            {formattedStake} {displayAsset}{' '}
             <span className="text-xs font-normal text-muted-foreground">
-              ({formatAmount(stakeStroops)} stroops)
+              ({formattedStroops} stroops)
             </span>
+          </span>
+        </div>
+        <div className="flex justify-between gap-2 text-sm">
+          <span className="text-muted-foreground shrink-0">Asset & Network:</span>
+          <span className="font-medium text-right">
+            {displayAsset} · {displayNetwork}
+          </span>
+        </div>
+        <div className="flex justify-between gap-2 text-sm">
+          <span className="text-muted-foreground shrink-0">Contract ID:</span>
+          <span className="font-mono text-xs break-all text-right">
+            {displayContractId}
           </span>
         </div>
         <div className="flex justify-between text-sm">
           <span className="text-muted-foreground">Current Wallet Balance:</span>
           <span className="font-medium">
-            {walletBalance ?? '—'} {WAGER_ASSET_CODE}
+            {walletBalance ?? '—'} {displayAsset}
           </span>
         </div>
         {remainingBalance !== null && (
           <div className="flex justify-between text-sm">
             <span className="text-muted-foreground">Balance After Escrow:</span>
             <span className="font-medium text-muted-foreground">
-              ~{remainingBalance} {WAGER_ASSET_CODE}
+              ~{remainingBalance} {displayAsset}
             </span>
           </div>
         )}
         <div className="flex justify-between text-sm pt-1 border-t border-border/50">
           <span className="text-muted-foreground">Potential Prize:</span>
           <span className="font-bold text-green-600 dark:text-green-400">
-            {potentialWin || `${wagerAmount} ${WAGER_ASSET_CODE}`}
+            {potentialWin || `${formattedStake} ${displayAsset}`}
           </span>
         </div>
       </div>
@@ -96,8 +122,14 @@ export function WagerSummaryContent({
         <p className="font-medium text-foreground">Escrow Transfer Notice:</p>
         <p>
           Confirming this transaction deposits{' '}
-          <strong className="text-foreground">{wagerAmount} {WAGER_ASSET_CODE}</strong>{' '}
-          into the game contract escrow.
+          <strong className="text-foreground">
+            {formattedStake} {displayAsset} ({formattedStroops} stroops)
+          </strong>{' '}
+          into contract{' '}
+          <span className="font-mono text-foreground break-all">
+            {displayContractId}
+          </span>{' '}
+          on <span className="text-foreground">{displayNetwork}</span>.
         </p>
         <p>
           If the round is cancelled before starting, your wager is 100% refunded

@@ -9,6 +9,9 @@ __MACOSX/
 .env*
 !.env.example
 
+# Staged deployment records (#1207): promoted to <network>.json only when complete
+deployments/*.pending.json
+
 # Build output
 dist/
 .next/

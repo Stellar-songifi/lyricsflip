@@ -9,12 +9,14 @@ import {
 } from '@/components/atoms/select';
 import { useModalStore } from '@/store/modal-store';
 import { useState } from 'react';
+import { Button } from '../atoms/button';
 import { Input } from '../atoms/input';
 import { Modal } from './modal';
 import { WagerSummaryContent } from './wager-summary-modal';
 import { WagerDetails, useStore } from '@/store';
 import { useRouter } from 'next/navigation';
 import { useStellar } from '@/lib/stellar/hooks/use-stellar';
+import { createConfig } from '@/lib/stellar/stellar-config';
 import { GENRE_OPTIONS } from '@/lib/stellar/genres';
 import type { Genre } from '@/lib/stellar/types';
 import {
@@ -43,16 +45,57 @@ export const GENRE_MAPPING: Record<
 
 export type GenreKey = keyof typeof GENRE_MAPPING;
 
-export function WagerModal() {
+export interface WagerTokenConfig {
+  symbol: string;
+  network: string;
+  contractId: string;
+}
+
+export interface WagerModalProps {
+  wageringEnabled?: boolean;
+  token?: WagerTokenConfig;
+  maxWagerStroops?: bigint;
+}
+
+interface WagerConfirmationPayload {
+  genre: string;
+  difficulty: string;
+  wagerAmount: string;
+  stakeStroops: string;
+  potentialWin: string;
+  assetCode: string;
+  network: string;
+  contractId: string;
+}
+
+export function WagerModal({
+  wageringEnabled,
+  token,
+  maxWagerStroops = MAX_WAGER_STROOPS,
+}: WagerModalProps = {}) {
   const router = useRouter();
-  const { isOpen, closeModal, modalType } = useModalStore();
+  const { isOpen, openModal, closeModal, modalType } = useModalStore();
+  const stellarConfig = createConfig();
+  const isWageringEnabled = wageringEnabled ?? stellarConfig.wageringEnabled;
+  const activeAssetCode = token?.symbol ?? WAGER_ASSET_CODE;
+  const activeNetwork = token?.network ?? stellarConfig.networkPassphrase;
+  const activeContractId =
+    token?.contractId ??
+    (stellarConfig.lyricsflipEscrowContractId ||
+      stellarConfig.lyricsflipContractId);
+
   const [stage, setStage] = useState<'form' | 'summary'>('form');
+  const [confirmationPayload, setConfirmationPayload] =
+    useState<WagerConfirmationPayload | null>(null);
   const [wagerDetails, setWagerDetails] = useState<WagerDetails>({
     genre: '',
     difficulty: 'medium',
     wagerAmount: '5',
-    potentialWin: `5 ${WAGER_ASSET_CODE}`,
+    potentialWin: `5 ${activeAssetCode}`,
     stakeStroops: parseAmountToStroops(5).toString(),
+    assetCode: activeAssetCode,
+    network: activeNetwork,
+    contractId: activeContractId,
   });
   const [formErrors, setFormErrors] = useState<{ [key: string]: string }>({});
   const [submissionError, setSubmissionError] = useState<string | null>(null);
@@ -62,18 +105,34 @@ export function WagerModal() {
 
   const { setup, account } = useStellar();
   const {
-    balance: walletBalanceStroops,
     formatted: walletBalanceFormatted,
     isBelowRequired,
   } = useXlmBalance();
 
+  const invalidateConfirmation = () => {
+    setConfirmationPayload(null);
+    setStage('form');
+  };
+
+  const handleClose = () => {
+    setConfirmationPayload(null);
+    setStage('form');
+    setFormErrors({});
+    setSubmissionError(null);
+    closeModal();
+  };
+
   const handleWagerChange = (amountStr: string) => {
     const stakeStroops = parseAmountToStroops(amountStr);
+    invalidateConfirmation();
     setWagerDetails((prev) => ({
       ...prev,
       wagerAmount: amountStr,
       stakeStroops: stakeStroops.toString(),
-      potentialWin: `${amountStr || '0'} ${WAGER_ASSET_CODE}`,
+      potentialWin: `${stakeStroops > BigInt(0) ? formatAmount(stakeStroops) : '0'} ${activeAssetCode}`,
+      assetCode: activeAssetCode,
+      network: activeNetwork,
+      contractId: activeContractId,
     }));
   };
 
@@ -96,11 +155,11 @@ export function WagerModal() {
     } else if (!wagerDetails.wagerAmount || stakeStroops <= BigInt(0)) {
       errors.wagerAmount = 'A positive wager amount is required';
     } else if (stakeStroops < MIN_WAGER_STROOPS) {
-      errors.wagerAmount = `Minimum wager is ${formatAmount(MIN_WAGER_STROOPS)} ${WAGER_ASSET_CODE}`;
-    } else if (stakeStroops > MAX_WAGER_STROOPS) {
-      errors.wagerAmount = `Maximum wager is ${formatAmount(MAX_WAGER_STROOPS)} ${WAGER_ASSET_CODE}`;
+      errors.wagerAmount = `Minimum wager is ${formatAmount(MIN_WAGER_STROOPS)} ${activeAssetCode}`;
+    } else if (stakeStroops > maxWagerStroops) {
+      errors.wagerAmount = `Maximum wager is ${formatAmount(maxWagerStroops)} ${activeAssetCode}`;
     } else if (isBelowRequired(stakeStroops + MIN_FEE_STROOPS)) {
-      errors.wagerAmount = `Insufficient balance: you need at least ${formatAmount(stakeStroops + MIN_FEE_STROOPS)} ${WAGER_ASSET_CODE} including transaction fees.`;
+      errors.wagerAmount = `Insufficient balance: you need at least ${formatAmount(stakeStroops + MIN_FEE_STROOPS)} ${activeAssetCode} including transaction fees.`;
     }
 
     setFormErrors(errors);
@@ -109,6 +168,18 @@ export function WagerModal() {
 
   const handleProceedToSummary = () => {
     if (validateForm()) {
+      const stakeStroops = parseAmountToStroops(wagerDetails.wagerAmount);
+      const formattedStake = formatAmount(stakeStroops);
+      setConfirmationPayload({
+        genre: wagerDetails.genre,
+        difficulty: wagerDetails.difficulty,
+        wagerAmount: wagerDetails.wagerAmount,
+        stakeStroops: stakeStroops.toString(),
+        potentialWin: `${formattedStake} ${activeAssetCode}`,
+        assetCode: activeAssetCode,
+        network: activeNetwork,
+        contractId: activeContractId,
+      });
       setStage('summary');
       setFormErrors({});
       setSubmissionError(null);
@@ -120,6 +191,28 @@ export function WagerModal() {
     setIsSubmitting(true);
 
     try {
+      const currentStakeStroops = parseAmountToStroops(
+        wagerDetails.wagerAmount,
+      ).toString();
+      const isPayloadFresh =
+        confirmationPayload !== null &&
+        confirmationPayload.wagerAmount === wagerDetails.wagerAmount &&
+        confirmationPayload.stakeStroops === currentStakeStroops &&
+        confirmationPayload.genre === wagerDetails.genre &&
+        confirmationPayload.difficulty === wagerDetails.difficulty &&
+        confirmationPayload.assetCode === activeAssetCode &&
+        confirmationPayload.network === activeNetwork &&
+        confirmationPayload.contractId === activeContractId;
+
+      if (!isPayloadFresh) {
+        invalidateConfirmation();
+        setSubmissionError(
+          'Wager details changed. Please review the updated summary before confirming.',
+        );
+        setIsSubmitting(false);
+        return;
+      }
+
       if (!account) {
         setSubmissionError('No account connected. Please connect your wallet.');
         setIsSubmitting(false);
@@ -132,7 +225,7 @@ export function WagerModal() {
         return;
       }
 
-      const genreKey = wagerDetails.genre as GenreKey;
+      const genreKey = confirmationPayload.genre as GenreKey;
       const genreInfo = GENRE_MAPPING[genreKey];
 
       if (!genreInfo) {
@@ -141,10 +234,10 @@ export function WagerModal() {
         return;
       }
 
-      const stakeStroops = parseAmountToStroops(wagerDetails.wagerAmount);
+      const stakeStroops = BigInt(confirmationPayload.stakeStroops);
       if (stakeStroops < MIN_WAGER_STROOPS) {
         setSubmissionError(
-          `Minimum wager is ${formatAmount(MIN_WAGER_STROOPS)} ${WAGER_ASSET_CODE}`,
+          `Minimum wager is ${formatAmount(MIN_WAGER_STROOPS)} ${activeAssetCode}`,
         );
         setIsSubmitting(false);
         return;
@@ -152,7 +245,7 @@ export function WagerModal() {
 
       if (isBelowRequired(stakeStroops + MIN_FEE_STROOPS)) {
         setSubmissionError(
-          `Insufficient balance. You need at least ${formatAmount(stakeStroops + MIN_FEE_STROOPS)} ${WAGER_ASSET_CODE} for stake and network reserve.`,
+          `Insufficient balance. You need at least ${formatAmount(stakeStroops + MIN_FEE_STROOPS)} ${activeAssetCode} for stake and network reserve.`,
         );
         setIsSubmitting(false);
         return;
@@ -160,13 +253,14 @@ export function WagerModal() {
 
       // The solo round is created by the game page with `create_solo_round`
       // (one signature that also starts it and draws the first card, LF-297).
-      // Start game in store with real wager amount
+      // Start game in store with exact integer-converted stake units
       startGame({
-        genre: wagerDetails.genre,
-        difficulty: wagerDetails.difficulty,
+        genre: confirmationPayload.genre,
+        difficulty: confirmationPayload.difficulty,
         duration: '75s',
         odds: 1,
-        wagerAmount: parseFloat(wagerDetails.wagerAmount),
+        wagerAmount: Number(formatAmount(stakeStroops).replace(/,/g, '')),
+        stakeStroops: confirmationPayload.stakeStroops,
       });
 
       closeModal();
@@ -175,9 +269,13 @@ export function WagerModal() {
         genre: '',
         difficulty: 'medium',
         wagerAmount: '5',
-        potentialWin: `5 ${WAGER_ASSET_CODE}`,
+        potentialWin: `5 ${activeAssetCode}`,
         stakeStroops: parseAmountToStroops(5).toString(),
+        assetCode: activeAssetCode,
+        network: activeNetwork,
+        contractId: activeContractId,
       });
+      setConfirmationPayload(null);
       setStage('form');
     } catch (err) {
       console.error('Error creating round:', err);
@@ -204,9 +302,10 @@ export function WagerModal() {
         </label>
         <Select
           value={wagerDetails.genre}
-          onValueChange={(value) =>
-            setWagerDetails((prev) => ({ ...prev, genre: value }))
-          }
+          onValueChange={(value) => {
+            invalidateConfirmation();
+            setWagerDetails((prev) => ({ ...prev, genre: value }));
+          }}
         >
           <SelectTrigger className={formErrors.genre ? 'border-red-500' : ''}>
             <SelectValue placeholder="Select genre" />
@@ -230,9 +329,10 @@ export function WagerModal() {
         </label>
         <Select
           value={wagerDetails.difficulty}
-          onValueChange={(value) =>
-            setWagerDetails((prev) => ({ ...prev, difficulty: value }))
-          }
+          onValueChange={(value) => {
+            invalidateConfirmation();
+            setWagerDetails((prev) => ({ ...prev, difficulty: value }));
+          }}
         >
           <SelectTrigger
             className={formErrors.difficulty ? 'border-red-500' : ''}
@@ -278,13 +378,17 @@ export function WagerModal() {
             Wallet Balance:
           </span>
           <span className="font-semibold text-primary">
-            {walletBalanceFormatted ?? '0'} {WAGER_ASSET_CODE}
+            {walletBalanceFormatted ?? '0'} {activeAssetCode}
           </span>
         </div>
 
         <div className="flex justify-between items-center text-[11px] text-muted-foreground">
-          <span>Min Wager: 1 {WAGER_ASSET_CODE}</span>
-          <span>Max Wager: 1,000 {WAGER_ASSET_CODE}</span>
+          <span>
+            Min Wager: {formatAmount(MIN_WAGER_STROOPS)} {activeAssetCode}
+          </span>
+          <span>
+            Max Wager: {formatAmount(maxWagerStroops)} {activeAssetCode}
+          </span>
         </div>
 
         <div className="text-sm flex flex-col gap-2">
@@ -295,7 +399,7 @@ export function WagerModal() {
             <Input
               type="number"
               min="1"
-              max="1000"
+              max={formatAmount(maxWagerStroops).replace(/,/g, '')}
               step="0.1"
               name="your-wager"
               id="your-wager"
@@ -306,7 +410,7 @@ export function WagerModal() {
               placeholder="e.g. 5"
             />
             <span className="text-xs font-semibold px-2 text-muted-foreground">
-              {WAGER_ASSET_CODE}
+              {activeAssetCode}
             </span>
           </div>
           {formErrors.wagerAmount && (
@@ -327,10 +431,46 @@ export function WagerModal() {
     </div>
   );
 
+  const renderDisabledWagering = () => (
+    <div className="space-y-4">
+      <div
+        role="status"
+        className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-4 text-sm text-amber-800 dark:text-amber-300 space-y-2"
+      >
+        <p className="font-semibold">Wagering is currently disabled</p>
+        <p className="text-xs">
+          Escrow wagering is disabled in this environment&apos;s feature
+          configuration. You can play Practice Mode for free without a wallet.
+        </p>
+      </div>
+    </div>
+  );
+
+  const handleOpenPractice = () => {
+    setConfirmationPayload(null);
+    setStage('form');
+    openModal('practice');
+  };
+
+  if (!isWageringEnabled) {
+    return (
+      <Modal
+        isOpen={isModalOpen}
+        onClose={handleClose}
+        title="Wagering Unavailable"
+        description="Escrow wagering is not enabled right now."
+        primaryActionLabel="Play Practice Mode"
+        onPrimaryAction={handleOpenPractice}
+      >
+        {renderDisabledWagering()}
+      </Modal>
+    );
+  }
+
   return (
     <Modal
       isOpen={isModalOpen}
-      onClose={closeModal}
+      onClose={handleClose}
       title={
         stage === 'form' ? 'Wager (Single Player)' : 'Escrow Deposit Summary'
       }
@@ -340,21 +480,51 @@ export function WagerModal() {
           : undefined
       }
       primaryActionLabel={
-        stage === 'form'
-          ? 'Proceed to Summary'
-          : isSubmitting
-            ? 'Transferring to Escrow...'
-            : 'Confirm & Deposit Stake'
+        stage === 'form' ? 'Proceed to Summary' : undefined
       }
       onPrimaryAction={
-        stage === 'form' ? handleProceedToSummary : handleStartGame
+        stage === 'form' ? handleProceedToSummary : undefined
+      }
+      footerContent={
+        stage === 'summary' ? (
+          <div className="flex w-full gap-3">
+            <Button
+              type="button"
+              variant="outline"
+              className="flex-1"
+              onClick={() => {
+                invalidateConfirmation();
+                setSubmissionError(null);
+              }}
+              disabled={isSubmitting}
+            >
+              Back to Edit
+            </Button>
+            <Button
+              type="button"
+              variant="purple"
+              className="flex-1"
+              onClick={handleStartGame}
+              disabled={isSubmitting || !confirmationPayload}
+            >
+              {isSubmitting
+                ? 'Transferring to Escrow...'
+                : 'Confirm & Deposit Stake'}
+            </Button>
+          </div>
+        ) : undefined
       }
     >
       {stage === 'form' ? (
         renderWagerForm()
-      ) : (
-        <WagerSummaryContent {...wagerDetails} />
-      )}
+      ) : confirmationPayload ? (
+        <div className="space-y-4">
+          <WagerSummaryContent {...confirmationPayload} />
+          {submissionError && (
+            <p className="text-red-500 text-sm">{submissionError}</p>
+          )}
+        </div>
+      ) : null}
     </Modal>
   );
 }

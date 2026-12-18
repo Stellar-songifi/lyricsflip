@@ -62,18 +62,18 @@ export const parseAmountToStroops = (
   amount: string | number,
   decimals: number = STELLAR_DECIMALS,
 ): bigint => {
-  const str = String(amount).trim();
-  if (!str || isNaN(Number(str))) return BigInt(0);
+  const str = String(amount).trim().replace(/,/g, '');
+  if (!str || !/^-?(\d+\.?\d*|\.\d+)$/.test(str)) return BigInt(0);
 
-  const [wholePart, fractionPart = ''] = str.split('.');
-  const sanitizedWhole = wholePart.replace(/,/g, '') || '0';
+  const negative = str.startsWith('-');
+  const unsigned = negative ? str.slice(1) : str;
+  const [wholePart = '0', fractionPart = ''] = unsigned.split('.');
   const paddedFraction = fractionPart.padEnd(decimals, '0').slice(0, decimals);
 
   const base = BigInt(10) ** BigInt(decimals);
-  const wholeVal = BigInt(sanitizedWhole) * base;
-  const fractionVal = BigInt(paddedFraction);
+  const total = BigInt(wholePart || '0') * base + BigInt(paddedFraction || '0');
 
-  return wholeVal >= BigInt(0) ? wholeVal + fractionVal : wholeVal - fractionVal;
+  return negative ? -total : total;
 };
 
 export const GENRE_LYRICS = {

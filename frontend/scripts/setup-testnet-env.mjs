@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 // LF-363: fill frontend/.env.local from the shared testnet deployment record.
 // Run with `npm run env:testnet` from the frontend directory.
+//
+// #1205: with `--check` the script only compares .env.local against the
+// manifest, lists every setting that needs regeneration, and exits 1 if any.
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { findStaleSettings } from './testnet-env-drift.mjs';
 
 const FRONTEND_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = resolve(FRONTEND_DIR, '..');
@@ -68,6 +72,31 @@ const overrides = new Map([
 const existing = existsSync(LOCAL_ENV_FILE)
   ? parseEnv(readFileSync(LOCAL_ENV_FILE, 'utf8'))
   : new Map();
+
+if (process.argv.includes('--check')) {
+  if (!existsSync(LOCAL_ENV_FILE)) {
+    console.error(
+      `setup-testnet-env: ${LOCAL_ENV_FILE} not found; run npm run env:testnet`,
+    );
+    process.exit(1);
+  }
+  const stale = findStaleSettings(overrides, existing);
+  if (stale.length === 0) {
+    console.log(`${LOCAL_ENV_FILE} matches ${DEPLOYMENT_FILE}`);
+    process.exit(0);
+  }
+  console.error(
+    `setup-testnet-env: ${stale.length} setting(s) in ${LOCAL_ENV_FILE} need regeneration:`,
+  );
+  for (const { key, expected, actual } of stale) {
+    console.error(`  ${key}`);
+    console.error(`    local:    ${actual ?? '(missing)'}`);
+    console.error(`    manifest: ${expected}`);
+  }
+  console.error('Run npm run env:testnet to regenerate them.');
+  process.exit(1);
+}
+
 const templateLines = readFileSync(TEMPLATE_FILE, 'utf8').split(/\r?\n/);
 const templateKeys = new Set();
 

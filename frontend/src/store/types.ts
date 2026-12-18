@@ -35,6 +35,9 @@ export interface WagerDetails {
   wagerAmount: string;
   potentialWin?: string;
   stakeStroops?: string;
+  assetCode?: string;
+  network?: string;
+  contractId?: string;
 }
 
 export interface ThemeActions {

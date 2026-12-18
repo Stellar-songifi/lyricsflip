@@ -111,6 +111,11 @@ export function NftBadgeGallery({ address }: NftBadgeGalleryProps) {
 
 function BadgeCard({ nft, onRetry }: { nft: NftMetadata; onRetry: () => void }) {
   const label = nft.name ?? `Badge #${nft.tokenId.toString()}`;
+  // Text alternative for the image. It names the achievement and the token,
+  // so each badge can still be identified when images are disabled.
+  const altText = nft.name
+    ? `${nft.name} badge (token #${nft.tokenId.toString()})`
+    : `Badge token #${nft.tokenId.toString()}`;
 
   if (nft.metadataError) {
     return (
@@ -139,7 +144,7 @@ function BadgeCard({ nft, onRetry }: { nft: NftMetadata; onRetry: () => void }) 
       {nft.image ? (
         <img
           src={nft.image}
-          alt={label}
+          alt={altText}
           loading="lazy"
           decoding="async"
           className="w-16 h-16 object-contain mb-3 rounded-full"
@@ -147,7 +152,7 @@ function BadgeCard({ nft, onRetry }: { nft: NftMetadata; onRetry: () => void }) 
       ) : (
         <img
           src="/newbadge.png"
-          alt={label}
+          alt={altText}
           loading="lazy"
           decoding="async"
           className="w-16 h-16 object-contain mb-3 rounded-full"

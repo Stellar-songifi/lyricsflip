@@ -41,6 +41,9 @@ const isCleanText = (value: string): boolean =>
     !/[\u0000-\u001f\u007f]/.test(value) &&
     !/^[ \t\n\r]|[ \t\n\r]$/.test(value);
 
+const sameFields = (a: CardFields, b: CardFields): boolean =>
+    (Object.keys(emptyFields) as (keyof CardFields)[]).every((key) => a[key] === b[key]);
+
 const cardIdentity = (fields: Pick<CardFields, "title" | "artist">): string =>
     `${fields.title.replace(/[A-Z]/g, (char) => char.toLowerCase())}\0${fields.artist.replace(/[A-Z]/g, (char) => char.toLowerCase())}`;
 
@@ -121,6 +124,27 @@ export const AdminCards = () => {
     const [error, setError] = useState<string | null>(null);
     const [search, setSearch] = useState("");
     const [editingId, setEditingId] = useState<bigint | null>(null);
+    // Field values the draft is compared against: the card as loaded when editing started, or empty for a new card.
+    const [baseline, setBaseline] = useState<CardFields>(emptyFields);
+    // Set when the card changed on-chain after this editor opened it, until they review and decide.
+    const [conflict, setConflict] = useState<{ latest: CardFields; changed: (keyof CardFields)[] } | null>(null);
+
+    const isDirty = !sameFields(fields, baseline);
+
+    // Warn before the browser unloads the page while the draft has unsaved changes.
+    useEffect(() => {
+        if (!isDirty) return;
+        const warn = (e: BeforeUnloadEvent) => {
+            e.preventDefault();
+            e.returnValue = "";
+        };
+        window.addEventListener("beforeunload", warn);
+        return () => window.removeEventListener("beforeunload", warn);
+    }, [isDirty]);
+
+    // Returns false when the editor chooses to keep the draft.
+    const confirmDiscard = (): boolean =>
+        !isDirty || window.confirm("You have unsaved changes to this card. Discard them?");
 
     const filteredCatalogue = useMemo(() => {
         const q = search.trim().toLowerCase();
@@ -153,6 +177,8 @@ export const AdminCards = () => {
         (row) => Object.keys(row.errors).length > 0,
     ).length;
 
+    const submitCard = async (overwrite: boolean) => {
+        if (!systemCalls) return;
     const handleAddCard = async (e: React.FormEvent) => {
         e.preventDefault();
         const errors = validateCard(fields);
@@ -167,10 +193,24 @@ export const AdminCards = () => {
         setIsLoading(true);
         setError(null);
         try {
-            if (editingId !== null) await systemCalls.updateCard(editingId, toCard(fields));
-            else await systemCalls.addCard(toCard(fields));
+            if (editingId !== null) {
+                if (!overwrite) {
+                    // Compare the latest source record with the one this editor opened before writing.
+                    const latest = fromCard(await systemCalls.getCard(editingId));
+                    const changed = (Object.keys(emptyFields) as (keyof CardFields)[]).filter((key) => latest[key] !== baseline[key]);
+                    if (changed.length > 0) {
+                        setConflict({ latest, changed });
+                        return;
+                    }
+                }
+                await systemCalls.updateCard(editingId, toCard(fields));
+            } else {
+                await systemCalls.addCard(toCard(fields));
+            }
             setFields(emptyFields);
+            setBaseline(emptyFields);
             setEditingId(null);
+            setConflict(null);
             await loadCatalogue();
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to save card");
@@ -179,16 +219,43 @@ export const AdminCards = () => {
         }
     };
 
-    const handleEdit = (card: Card) => {
-        setEditingId(card.card_id);
-        setFields(fromCard(card));
+    const handleAddCard = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const errors = validateCard(fields);
+        setFieldErrors(errors);
+        if (Object.keys(errors).length || !systemCalls) return;
+        await submitCard(false);
+    };
+
+    // Replaces the draft with the latest on-chain values, discarding this editor's changes.
+    const loadLatest = () => {
+        if (!conflict) return;
+        setFields(conflict.latest);
+        setBaseline(conflict.latest);
+        setConflict(null);
         setFieldErrors({});
+    };
+
+    const handleEdit = (card: Card) => {
+        if (!confirmDiscard()) return;
+        const loaded = fromCard(card);
+        setEditingId(card.card_id);
+        setFields(loaded);
+        setBaseline(loaded);
+        setFieldErrors({});
+        setConflict(null);
     };
 
     const cancelEdit = () => {
         setEditingId(null);
         setFields(emptyFields);
+        setBaseline(emptyFields);
         setFieldErrors({});
+        setConflict(null);
+    };
+
+    const handleCancel = () => {
+        if (confirmDiscard()) cancelEdit();
     };
 
     const handleRemove = async (card: Card) => {
@@ -335,6 +402,31 @@ export const AdminCards = () => {
                     {field("lyrics", (
                         <textarea id="card-lyrics" {...errorProps("lyrics")} value={fields.lyrics} onChange={update("lyrics")} rows={4} className="w-full px-3 py-2 border rounded" />
                     ))}
+                    {conflict && (
+                        <div role="alert" className="border border-amber-300 bg-amber-50 rounded p-3 space-y-3">
+                            <p className="text-sm font-medium text-amber-900">
+                                This card was changed by someone else after you opened it. Review the changed fields before overwriting.
+                            </p>
+                            <table className="w-full text-sm">
+                                <thead>
+                                    <tr className="text-left">
+                                        <th className="p-1">Field</th><th className="p-1">Your draft</th><th className="p-1">Latest saved</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {conflict.changed.map((key) => (
+                                        <tr key={key}>
+                                            <td className="p-1 capitalize">{key}</td>
+                                            <td className="p-1 break-words">{fields[key]}</td>
+                                            <td className="p-1 break-words">{conflict.latest[key]}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                            <div className="flex gap-2">
+                                <Button type="button" onClick={() => submitCard(true)} disabled={isLoading}>Overwrite with my changes</Button>
+                                <Button type="button" onClick={loadLatest} disabled={isLoading}>Load latest</Button>
+                            </div>
                     {fields.lyrics && (
                         <div aria-label="Card preview">
                             <p className="text-sm font-medium text-gray-700 mb-2">Preview</p>
@@ -348,8 +440,10 @@ export const AdminCards = () => {
                         <Button type="submit" disabled={isLoading}>
                             {isLoading ? "Saving..." : editingId !== null ? "Save Changes" : "Add Card"}
                         </Button>
-                        {editingId !== null && (
-                            <Button type="button" onClick={cancelEdit} disabled={isLoading}>Cancel</Button>
+                        {(editingId !== null || isDirty) && (
+                            <Button type="button" onClick={handleCancel} disabled={isLoading}>
+                                {isDirty ? "Discard changes" : "Cancel"}
+                            </Button>
                         )}
                     </div>
                 </form>
@@ -407,6 +501,11 @@ export const AdminCards = () => {
                     onChange={(e) => setSearch(e.target.value)}
                     className="mb-3"
                 />
+                {search.trim() && (
+                    <p role="status" className="text-sm text-gray-600 mb-2">
+                        Showing {filteredCatalogue.length} of {catalogue.length} loaded cards matching &quot;{search.trim()}&quot;.
+                    </p>
+                )}
                 {filteredCatalogue.length === 0 ? (
                     <p className="text-sm text-gray-600">{catalogue.length === 0 ? "No cards yet." : "No cards match your search."}</p>
                 ) : (

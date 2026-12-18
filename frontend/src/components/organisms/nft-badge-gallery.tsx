@@ -13,7 +13,7 @@ interface NftBadgeGalleryProps {
  * Part of Issue #476 / LF-059.
  */
 export function NftBadgeGallery({ address }: NftBadgeGalleryProps) {
-  const { nfts, isLoading, error, refresh } = useOwnedNfts(address);
+  const { nfts, isLoading, error, refresh, retryBadge } = useOwnedNfts(address);
 
   if (!address) {
     return (
@@ -81,7 +81,11 @@ export function NftBadgeGallery({ address }: NftBadgeGalleryProps) {
           aria-label={`${nfts.length} badge${nfts.length === 1 ? '' : 's'}`}
         >
           {nfts.map((nft) => (
-            <BadgeCard key={nft.tokenId.toString()} nft={nft} />
+            <BadgeCard
+              key={nft.tokenId.toString()}
+              nft={nft}
+              onRetry={() => retryBadge(nft.tokenId)}
+            />
           ))}
         </ul>
       )}
@@ -91,8 +95,29 @@ export function NftBadgeGallery({ address }: NftBadgeGalleryProps) {
 
 // ── Individual badge card ──────────────────────────────────────────────────
 
-function BadgeCard({ nft }: { nft: NftMetadata }) {
+function BadgeCard({ nft, onRetry }: { nft: NftMetadata; onRetry: () => void }) {
   const label = nft.name ?? `Badge #${nft.tokenId.toString()}`;
+
+  if (nft.metadataError) {
+    return (
+      <li className="flex flex-col items-center p-4 bg-white border border-gray-200 rounded-2xl shadow-sm">
+        <img
+          src="/newbadge.png"
+          alt={`Badge #${nft.tokenId.toString()}, details unavailable`}
+          className="w-16 h-16 object-contain mb-3 rounded-full opacity-40"
+        />
+        <p className="text-xs text-gray-600 text-center">Details unavailable</p>
+        <p className="text-xs text-gray-400 mt-1">#{nft.tokenId.toString()}</p>
+        <button
+          onClick={onRetry}
+          className="mt-2 text-xs text-purple-600 hover:underline focus-visible:ring-2 focus-visible:ring-purple-500 rounded"
+          aria-label={`Retry loading badge #${nft.tokenId.toString()}`}
+        >
+          Retry
+        </button>
+      </li>
+    );
+  }
 
   return (
     <li className="flex flex-col items-center p-4 bg-white border border-purple-100 rounded-2xl shadow-sm hover:shadow-md transition-shadow">

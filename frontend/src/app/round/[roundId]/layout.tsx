@@ -12,6 +12,10 @@
  * Part of Issue #906 / LF-320.
  */
 import type { Metadata } from "next";
+import {
+  describeRoundResult,
+  fetchRoundResult,
+} from "@/services/round-result-service";
 
 const APP_URL =
   process.env.NEXT_PUBLIC_APP_URL ??
@@ -25,27 +29,16 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { roundId } = params;
 
-  // Try to fetch real round data for a richer description; fall back
-  // gracefully so the layout never throws.
+  // Use the same indexer record as the results page so the preview reports
+  // the same outcome. Fall back gracefully so the layout never throws.
   let description = `See the results for LyricsFlip round ${roundId}.`;
   let title = "Round Results | LyricsFlip";
 
   try {
-    const res = await fetch(`${APP_URL}/api/rounds/${roundId}`, {
-      next: { revalidate: 60 },
-    });
-    if (res.ok) {
-      const data = (await res.json()) as {
-        score?: number;
-        genre?: string;
-        rank?: number;
-        winner?: string;
-      };
-      const score = data.score ?? 0;
-      const genre = data.genre ?? "Unknown";
-      const rank = data.rank ?? 0;
-      title = `${score} pts in ${genre} | LyricsFlip`;
-      description = `Scored ${score} points in ${genre}${rank > 0 ? `, ranked #${rank}` : ""}. Play LyricsFlip!`;
+    const result = await fetchRoundResult(roundId);
+    if (result) {
+      title = `${result.score.toLocaleString()} pts in ${result.genre} | LyricsFlip`;
+      description = `${describeRoundResult(result)}. Play LyricsFlip!`;
     }
   } catch {
     // Ignore — fall back to defaults above

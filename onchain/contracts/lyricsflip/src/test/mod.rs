@@ -45,6 +45,8 @@ mod questions;
 mod random;
 mod rounds;
 mod storage;
+mod upgrade;
+mod upgrade_active_round;
 
 // ---------------------------------------------------------------------------
 // Test helpers

@@ -233,6 +233,17 @@ address is checked.
 
 Both contracts expose `version() -> u32` (contract code version), `schema_version() -> u32` (storage schema version, defaulting to 1 for unmigrated legacy state), an owner-only `upgrade(caller, new_wasm_hash)`, and an owner-only `migrate(caller)` hook.
 
+### Timelocked upgrades (#1200–#1203)
+
+The owner can also upgrade through a delay:
+
+1. `schedule_upgrade(caller, new_wasm_hash)` records the candidate and emits `UpgradeScheduled { owner, new_wasm_hash, scheduled_at, eligible_at }`. `eligible_at = scheduled_at + UPGRADE_DELAY_SECONDS` (86 400 s, 24 hours). Rescheduling replaces the pending candidate and restarts the delay.
+2. `pending_upgrade()` returns the candidate hash and its timestamps for review.
+3. `execute_upgrade(caller)` installs the candidate once the ledger timestamp is at least `eligible_at`. It fails with `UpgradeNotEligible` (52) before then and with `UpgradeNotScheduled` (51) if nothing is pending. If the WASM hash is not uploaded, the host rejects the install and the whole call reverts, so the candidate stays pending and the current code keeps running.
+4. `cancel_upgrade(caller)` discards the pending candidate, or fails with `UpgradeNotScheduled`.
+
+The immediate `upgrade` entrypoint still installs code without a delay.
+
 ### Upgrade then migrate sequence
 
 When deploying a new contract release that introduces changes to storage structures or layouts (LF-157), execute the two-step upgrade sequence:
@@ -557,6 +568,8 @@ Every variant is currently referenced by the contract. The ones marked
 | 48 | `InvalidInvite` | `join_round` on a private round by a caller not on the invitee allowlist (LF-264, LF-277) |
 | 49 | `LobbyTimeoutNotReached` | Non-admin `cancel_round` before the lobby timeout elapsed (LF-277) |
 | 50 | `AdminCannotLeave` | The round admin called `leave_round`; cancel the round instead (LF-277) |
+| 51 | `UpgradeNotScheduled` | `execute_upgrade` or `cancel_upgrade` called with no pending upgrade |
+| 52 | `UpgradeNotEligible` | `execute_upgrade` called before the scheduled upgrade's delay elapsed |
 
 ### `lyricsflip-nft`
 

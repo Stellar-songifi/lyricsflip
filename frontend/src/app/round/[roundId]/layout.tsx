@@ -13,6 +13,10 @@
  */
 import type { Metadata } from "next";
 import { pickPublicRoundPreview, SHARE_CACHE_SECONDS } from "./round-preview";
+import {
+  describeRoundResult,
+  fetchRoundResult,
+} from "@/services/round-result-service";
 
 const APP_URL =
   process.env.NEXT_PUBLIC_APP_URL ??
@@ -41,6 +45,16 @@ export async function generateMetadata({
       const { score, genre, rank } = pickPublicRoundPreview(await res.json());
       title = `${score} pts in ${genre} | LyricsFlip`;
       description = `Scored ${score} points in ${genre}${rank > 0 ? `, ranked #${rank}` : ""}. Round complete on LyricsFlip.`;
+  // Use the same indexer record as the results page so the preview reports
+  // the same outcome. Fall back gracefully so the layout never throws.
+  let description = `See the results for LyricsFlip round ${roundId}.`;
+  let title = "Round Results | LyricsFlip";
+
+  try {
+    const result = await fetchRoundResult(roundId);
+    if (result) {
+      title = `${result.score.toLocaleString()} pts in ${result.genre} | LyricsFlip`;
+      description = `${describeRoundResult(result)}. Play LyricsFlip!`;
     }
   } catch {
     // Ignore — fall back to defaults above

@@ -8,20 +8,31 @@ import { GameOption } from '../organisms/game-mode-selection';
 interface GameCardProps {
   game: GameOption;
   onSelect?: () => void;
+  disabled?: boolean;
+  disabledReason?: string;
 }
 
-export function GameCard({ game, onSelect }: GameCardProps) {
+export function GameCard({
+  game,
+  onSelect,
+  disabled = false,
+  disabledReason,
+}: GameCardProps) {
   const { title, description, icon, color, bgPattern, bgColor, borderColor } =
     game;
 
   return (
     <Card
+      aria-disabled={disabled || undefined}
       className={cn(
-        'relative overflow-hidden px-5 py-5 lg:p-10 transition-transform hover:scale-[1.02] cursor-pointer rounded-md border max-w-[20rem] mx-auto sm:max-w-none w-full',
+        'relative overflow-hidden px-5 py-5 lg:p-10 rounded-md border max-w-[20rem] mx-auto sm:max-w-none w-full',
+        disabled
+          ? 'opacity-65 cursor-not-allowed'
+          : 'transition-transform hover:scale-[1.02] cursor-pointer',
         bgColor,
         borderColor,
       )}
-      onClick={onSelect}
+      onClick={disabled ? undefined : onSelect}
     >
       <div className="absolute inset-0 z-0 ">
         <Image src={bgPattern} alt="" fill priority className="object-cover" />
@@ -49,6 +60,11 @@ export function GameCard({ game, onSelect }: GameCardProps) {
           <p className="text-darkgeist  font-sans text-xs md:text-sm font-normal leading-[26px]">
             {description}
           </p>
+          {disabled && disabledReason && (
+            <p className="text-xs font-medium text-amber-800 dark:text-amber-300 mt-1">
+              {disabledReason}
+            </p>
+          )}
         </div>
       </CardContent>
     </Card>

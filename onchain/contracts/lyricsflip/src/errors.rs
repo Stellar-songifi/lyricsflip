@@ -118,4 +118,8 @@ pub enum Error {
     LobbyTimeoutNotReached = 49,
     /// LF-277: the round admin tried to `leave_round`; cancel it instead.
     AdminCannotLeave = 50,
+    /// No upgrade is scheduled, so there is nothing to execute or cancel.
+    UpgradeNotScheduled = 51,
+    /// `execute_upgrade` was called before the scheduled upgrade's delay elapsed.
+    UpgradeNotEligible = 52,
 }

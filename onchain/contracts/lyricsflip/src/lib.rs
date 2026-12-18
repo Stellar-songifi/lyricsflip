@@ -32,10 +32,12 @@ pub use events::{
     OwnershipTransferStarted, OwnershipTransferred, Paused, PlayerReady, RewardClaimed,
     RoleUpdated, RoundBufferUpdated, RoundCancelled, RoundCompleted, RoundCreated,
     RoundDurationUpdated, RoundJoined, RoundLeft, RoundStarted, SchemaMigrated, Unpaused,
+    UpgradeCancelled, UpgradeScheduled,
 };
 pub use types::{
     Answer, AnswerResult, Card, CardPos, CardResult, DataKey, Genre, LegacyCard, LegacyRound,
-    Milestone, PlayerStats, QuestionCard, QuestionKind, Role, Round, RoundFilter, RoundV3, RoundV4,
+    Milestone, PendingUpgrade, PlayerStats, QuestionCard, QuestionKind, Role, Round, RoundFilter,
+    RoundV3, RoundV4,
 };
 
 use soroban_sdk::{
@@ -57,6 +59,10 @@ pub trait EscrowInterface {
 pub const VERSION: u32 = 2;
 /// Current persisted storage layout. Kept separate from the code version.
 pub const SCHEMA_VERSION: u32 = 5;
+/// Seconds between `schedule_upgrade` and the earliest moment
+/// `execute_upgrade` may install the scheduled WASM. Gives operators time to
+/// review the candidate and cancel it. Documented in `onchain/README.md`.
+pub const UPGRADE_DELAY_SECONDS: u64 = 86_400;
 
 pub const DEFAULT_ROUND_DURATION_SECONDS: u64 = 300;
 pub const MIN_ROUND_DURATION_SECONDS: u64 = 10;
@@ -522,6 +528,29 @@ impl LyricsFlip {
     /// storage. Emits `ContractUpgraded`.
     pub fn upgrade(env: Env, caller: Address, new_wasm_hash: BytesN<32>) {
         upgrade::upgrade(env, caller, new_wasm_hash)
+    }
+
+    /// Owner-only. Records a code upgrade to `new_wasm_hash` that may be
+    /// installed by `execute_upgrade` once `UPGRADE_DELAY_SECONDS` have passed.
+    /// Scheduling again replaces any pending upgrade and restarts the delay.
+    pub fn schedule_upgrade(env: Env, caller: Address, new_wasm_hash: BytesN<32>) {
+        upgrade::schedule_upgrade(env, caller, new_wasm_hash)
+    }
+
+    /// Owner-only. Discards the pending upgrade, if any.
+    pub fn cancel_upgrade(env: Env, caller: Address) {
+        upgrade::cancel_upgrade(env, caller)
+    }
+
+    /// Owner-only. Installs the scheduled WASM once its delay has elapsed.
+    /// Clears the pending upgrade on success.
+    pub fn execute_upgrade(env: Env, caller: Address) {
+        upgrade::execute_upgrade(env, caller)
+    }
+
+    /// Returns the pending upgrade, if one is scheduled.
+    pub fn pending_upgrade(env: Env) -> Option<PendingUpgrade> {
+        upgrade::pending_upgrade(env)
     }
 
     /// Owner-only. Migrates stored state step-by-step from the stored

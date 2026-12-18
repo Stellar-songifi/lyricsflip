@@ -6,6 +6,10 @@ import {
   SHARE_CACHE_SECONDS,
   shareFooterLabel,
 } from "./round-preview";
+  describeRoundResult,
+  fetchRoundResult,
+  shortenAddress,
+} from "@/services/round-result-service";
 
 export const runtime = "edge";
 
@@ -16,19 +20,21 @@ export const size = {
 
 export const contentType = "image/png";
 
-type RoundResult = {
-  score: number;
-  genre: string;
-  rank: number;
-  winner?: string;
-};
-
-async function getRoundResult(roundId: string): Promise<RoundResult> {
-  const fallback: RoundResult = {
+/** Result used for the card; falls back to neutral values if unavailable. */
+async function getRoundResult(roundId: string) {
+  try {
+    const result = await fetchRoundResult(roundId);
+    if (result) return result;
+  } catch {
+    // Fall through to the neutral card below
+  }
+  return {
+    roundId,
+    player: "",
     score: 0,
     genre: "Unknown",
     rank: 0,
-    winner: undefined,
+    totalPlayers: 0,
   };
 
   try {
@@ -68,9 +74,8 @@ function shortenAddress(address: string): string {
 }
 
 export async function generateAlt({ params }: { params: { roundId: string } }) {
-  const { score, genre, rank, winner } = await getRoundResult(params.roundId);
-  const winnerPart = winner ? `, won by ${shortenAddress(winner)}` : "";
-  return `Round result: ${score} points in ${genre}, rank #${rank}${winnerPart}`;
+  const result = await getRoundResult(params.roundId);
+  return `Round result: ${describeRoundResult(result)}`;
 }
 
 export const alt = "LyricsFlip round result";
@@ -80,7 +85,9 @@ export default async function Image({
 }: {
   params: { roundId: string };
 }) {
-  const { score, genre, rank, winner } = await getRoundResult(params.roundId);
+  const { score, genre, rank, player, totalPlayers } = await getRoundResult(
+    params.roundId,
+  );
 
   return new ImageResponse(
     (
@@ -163,7 +170,7 @@ export default async function Image({
           >
             {clampLabel(genre, IMAGE_GENRE_MAX_CHARS)}
           </div>
-          {winner && (
+          {player && (
             <div
               style={{
                 marginTop: 12,
@@ -178,7 +185,7 @@ export default async function Image({
                 overflow: "hidden",
               }}
             >
-              🏆 {shortenAddress(winner)}
+              Played by {shortenAddress(player)}
             </div>
           )}
         </div>
@@ -198,6 +205,9 @@ export default async function Image({
           }}
         >
           {shareFooterLabel(rank)}
+          {rank > 0
+            ? `Rank #${rank}${totalPlayers > 0 ? ` / ${totalPlayers}` : ""}`
+            : "Play now on LyricsFlip"}
         </div>
       </div>
     ),

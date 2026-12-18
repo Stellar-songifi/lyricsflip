@@ -127,6 +127,8 @@ fn error_codes_are_stable() {
         (Error::InvalidInvite, 48),
         (Error::LobbyTimeoutNotReached, 49),
         (Error::AdminCannotLeave, 50),
+        (Error::UpgradeNotScheduled, 51),
+        (Error::UpgradeNotEligible, 52),
     ];
     for (variant, code) in expected {
         assert_eq!(variant as u32, code, "{:?} was renumbered", variant);

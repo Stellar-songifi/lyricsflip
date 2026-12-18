@@ -4,60 +4,17 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { ShareButton } from "@/components/molecules/share-button";
-
-type RoundResult = {
-  roundId: string;
-  player: string;
-  score: number;
-  genre: string;
-  rank: number;
-  totalPlayers: number;
-};
+import {
+  fetchRoundResult,
+  shortenAddress,
+  type RoundResult,
+} from "@/services/round-result-service";
 
 type FetchState =
   | { status: "loading" }
   | { status: "not-found" }
   | { status: "error"; message: string }
   | { status: "ready"; data: RoundResult };
-
-const INDEXER_BASE_URL =
-  process.env.NEXT_PUBLIC_INDEXER_URL ?? "";
-
-async function fetchRoundResult(roundId: string): Promise<RoundResult | null> {
-  if (!INDEXER_BASE_URL) {
-    return null;
-  }
-
-  const response = await fetch(
-    `${INDEXER_BASE_URL.replace(/\/$/, "")}/rounds/${encodeURIComponent(roundId)}`,
-    { headers: { Accept: "application/json" } },
-  );
-
-  if (response.status === 404) {
-    return null;
-  }
-
-  if (!response.ok) {
-    throw new Error(`Failed to load round (status ${response.status})`);
-  }
-
-  const payload = await response.json();
-
-  return {
-    roundId: String(payload.roundId ?? roundId),
-    player: String(payload.player ?? payload.address ?? ""),
-    score: Number(payload.score ?? 0),
-    genre: String(payload.genre ?? "Unknown"),
-    rank: Number(payload.rank ?? 0),
-    totalPlayers: Number(payload.totalPlayers ?? 0),
-  };
-}
-
-function shortenAddress(address: string): string {
-  if (!address) return "Anonymous player";
-  if (address.length <= 12) return address;
-  return `${address.slice(0, 6)}…${address.slice(-4)}`;
-}
 
 export default function RoundResultsPage() {
   const params = useParams<{ roundId: string }>();

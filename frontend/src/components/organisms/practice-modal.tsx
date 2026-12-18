@@ -44,8 +44,14 @@ export function PracticeModal() {
   const [index, setIndex] = useState(0);
   const [states, setStates] = useState<CardState[]>([]);
   const [timeLeft, setTimeLeft] = useState(CARD_TIME);
+  /** Bumped by "Play again" to start a fresh session from the first card. */
+  const [sessionId, setSessionId] = useState(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const announceRef = useRef<HTMLDivElement>(null);
+  const optionsRef = useRef<HTMLUListElement>(null);
+  /** Index of the card whose answer has been locked in (synchronous guard). */
+  const lockedCardRef = useRef<number | null>(null);
+  const nextButtonRef = useRef<HTMLButtonElement>(null);
 
   /* ------------------------------------------------------------------ */
   /* Load cards when the modal opens                                      */
@@ -57,6 +63,7 @@ export function PracticeModal() {
     setIndex(0);
     setStates([]);
     setTimeLeft(CARD_TIME);
+    lockedCardRef.current = null;
 
     fetchPracticeRound()
       .then(({ cards: fetched }) => {
@@ -71,7 +78,7 @@ export function PracticeModal() {
         setStates(FALLBACK_PRACTICE_CARDS.map(() => ({ selected: null, revealed: false })));
         setStage('playing');
       });
-  }, [isModalOpen]);
+  }, [isModalOpen, sessionId]);
 
   /* ------------------------------------------------------------------ */
   /* Per-card countdown                                                    */
@@ -100,11 +107,26 @@ export function PracticeModal() {
   }, [stage, index]);
 
   /* ------------------------------------------------------------------ */
+  /* Keyboard focus: keep focus on the active card                         */
+  /* ------------------------------------------------------------------ */
+  useEffect(() => {
+    if (stage !== 'playing') return;
+    if (states[index]?.revealed) {
+      // Answer locked in: move focus to Next so Enter advances the game.
+      nextButtonRef.current?.focus();
+    } else {
+      // New prompt: move focus to the first answer option.
+      optionsRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    }
+  }, [stage, index, states]);
+
+  /* ------------------------------------------------------------------ */
   /* Helpers                                                               */
   /* ------------------------------------------------------------------ */
   const revealCard = useCallback(
     (cardIndex: number) => {
       clearInterval(timerRef.current!);
+      lockedCardRef.current = cardIndex;
       setStates((prev) =>
         prev.map((s, i) => (i === cardIndex ? { ...s, revealed: true } : s)),
       );
@@ -116,7 +138,9 @@ export function PracticeModal() {
   );
 
   const handleSelect = (option: string) => {
-    if (states[index]?.revealed) return;
+    // Ref-based guard: state may not have re-rendered yet on a rapid second activation.
+    if (lockedCardRef.current === index || states[index]?.revealed) return;
+    lockedCardRef.current = index;
     clearInterval(timerRef.current!);
     setStates((prev) =>
       prev.map((s, i) =>
@@ -129,6 +153,13 @@ export function PracticeModal() {
         ? 'Correct!'
         : `Wrong. The answer was ${cards[index]?.title}.`;
     }
+  };
+
+  const handlePlayAgain = () => {
+    clearInterval(timerRef.current!);
+    lockedCardRef.current = null;
+    if (announceRef.current) announceRef.current.textContent = '';
+    setSessionId((id) => id + 1);
   };
 
   const handleNext = () => {
@@ -193,7 +224,7 @@ export function PracticeModal() {
         </div>
 
         {/* Options */}
-        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <ul ref={optionsRef} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {card.options.map((opt) => {
             const isSelected = state.selected === opt;
             const isCorrect = opt === card.title;
@@ -240,6 +271,7 @@ export function PracticeModal() {
               {card.year}
             </div>
             <Button
+              ref={nextButtonRef}
               variant="purple"
               size="full"
               onClick={handleNext}
@@ -307,6 +339,14 @@ export function PracticeModal() {
             Connect Wallet &amp; Play
           </Button>
         </div>
+
+        <Button
+          variant="outline"
+          size="full"
+          onClick={handlePlayAgain}
+        >
+          Play Again
+        </Button>
 
         <Button
           variant="outline"

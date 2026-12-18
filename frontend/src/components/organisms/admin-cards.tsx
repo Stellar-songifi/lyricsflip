@@ -40,6 +40,9 @@ const isCleanText = (value: string): boolean =>
     !/[\u0000-\u001f\u007f]/.test(value) &&
     !/^[ \t\n\r]|[ \t\n\r]$/.test(value);
 
+const sameFields = (a: CardFields, b: CardFields): boolean =>
+    (Object.keys(emptyFields) as (keyof CardFields)[]).every((key) => a[key] === b[key]);
+
 const cardIdentity = (fields: Pick<CardFields, "title" | "artist">): string =>
     `${fields.title.replace(/[A-Z]/g, (char) => char.toLowerCase())}\0${fields.artist.replace(/[A-Z]/g, (char) => char.toLowerCase())}`;
 
@@ -120,6 +123,25 @@ export const AdminCards = () => {
     const [error, setError] = useState<string | null>(null);
     const [search, setSearch] = useState("");
     const [editingId, setEditingId] = useState<bigint | null>(null);
+    // Field values the draft is compared against: the card as loaded when editing started, or empty for a new card.
+    const [baseline, setBaseline] = useState<CardFields>(emptyFields);
+
+    const isDirty = !sameFields(fields, baseline);
+
+    // Warn before the browser unloads the page while the draft has unsaved changes.
+    useEffect(() => {
+        if (!isDirty) return;
+        const warn = (e: BeforeUnloadEvent) => {
+            e.preventDefault();
+            e.returnValue = "";
+        };
+        window.addEventListener("beforeunload", warn);
+        return () => window.removeEventListener("beforeunload", warn);
+    }, [isDirty]);
+
+    // Returns false when the editor chooses to keep the draft.
+    const confirmDiscard = (): boolean =>
+        !isDirty || window.confirm("You have unsaved changes to this card. Discard them?");
 
     const filteredCatalogue = useMemo(() => {
         const q = search.trim().toLowerCase();
@@ -164,6 +186,7 @@ export const AdminCards = () => {
             if (editingId !== null) await systemCalls.updateCard(editingId, toCard(fields));
             else await systemCalls.addCard(toCard(fields));
             setFields(emptyFields);
+            setBaseline(emptyFields);
             setEditingId(null);
             await loadCatalogue();
         } catch (err) {
@@ -174,15 +197,23 @@ export const AdminCards = () => {
     };
 
     const handleEdit = (card: Card) => {
+        if (!confirmDiscard()) return;
+        const loaded = fromCard(card);
         setEditingId(card.card_id);
-        setFields(fromCard(card));
+        setFields(loaded);
+        setBaseline(loaded);
         setFieldErrors({});
     };
 
     const cancelEdit = () => {
         setEditingId(null);
         setFields(emptyFields);
+        setBaseline(emptyFields);
         setFieldErrors({});
+    };
+
+    const handleCancel = () => {
+        if (confirmDiscard()) cancelEdit();
     };
 
     const handleRemove = async (card: Card) => {
@@ -329,8 +360,10 @@ export const AdminCards = () => {
                         <Button type="submit" disabled={isLoading}>
                             {isLoading ? "Saving..." : editingId !== null ? "Save Changes" : "Add Card"}
                         </Button>
-                        {editingId !== null && (
-                            <Button type="button" onClick={cancelEdit} disabled={isLoading}>Cancel</Button>
+                        {(editingId !== null || isDirty) && (
+                            <Button type="button" onClick={handleCancel} disabled={isLoading}>
+                                {isDirty ? "Discard changes" : "Cancel"}
+                            </Button>
                         )}
                     </div>
                 </form>

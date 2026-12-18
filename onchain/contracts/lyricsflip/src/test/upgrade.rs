@@ -156,3 +156,35 @@ fn execution_is_rejected_before_eligibility_and_allowed_at_it() {
             .has(&crate::DataKey::PendingUpgrade));
     });
 }
+
+// ---------------------------------------------------------------------------
+// #1203 — recovering from an invalid (unavailable) upgrade candidate
+// ---------------------------------------------------------------------------
+
+#[test]
+fn unavailable_candidate_fails_safely_and_a_valid_one_can_replace_it() {
+    let (env, client, owner) = setup();
+
+    // A hash that was never uploaded: the executable is unavailable.
+    let missing = soroban_sdk::BytesN::from_array(&env, &[9u8; 32]);
+    client.schedule_upgrade(&owner, &missing);
+    let eligible_at = client.pending_upgrade().unwrap().eligible_at;
+
+    env.ledger().set_timestamp(eligible_at);
+    assert!(client.try_execute_upgrade(&owner).is_err());
+
+    // Failed install reverts: code version, storage and the pending entry are unchanged.
+    assert_eq!(client.version(), crate::VERSION);
+    assert_eq!(client.get_round_count(), 0);
+    assert_eq!(client.pending_upgrade().unwrap().wasm_hash, missing);
+
+    // The owner schedules a valid candidate; its delay restarts from now.
+    let valid = upload_candidate(&env);
+    client.schedule_upgrade(&owner, &valid);
+    let new_eligible_at = client.pending_upgrade().unwrap().eligible_at;
+    assert_eq!(new_eligible_at, eligible_at + UPGRADE_DELAY_SECONDS);
+
+    env.ledger().set_timestamp(new_eligible_at);
+    client.execute_upgrade(&owner);
+    assert_eq!(client.version(), 2);
+}

@@ -111,8 +111,12 @@ export default function RoundResultsPage() {
 
   if (state.status === "not-found") {
     return (
-      <main className="mx-auto flex min-h-screen max-w-xl flex-col items-center justify-center gap-4 px-4 py-12 text-center">
-        <h1 className="text-2xl font-bold text-gray-900">Round not found</h1>
+      <main
+        role="alert"
+        data-testid="round-unavailable"
+        className="mx-auto flex min-h-screen max-w-xl flex-col items-center justify-center gap-4 px-4 py-12 text-center"
+      >
+        <h1 className="text-2xl font-bold text-gray-900">Round unavailable</h1>
         <p className="text-sm text-gray-500">
           We couldn&apos;t find results for this round. It may not have finished
           yet or the link may be incorrect.
@@ -121,7 +125,7 @@ export default function RoundResultsPage() {
           href="/"
           className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-700"
         >
-          Back to home
+          Choose a game
         </Link>
       </main>
     );

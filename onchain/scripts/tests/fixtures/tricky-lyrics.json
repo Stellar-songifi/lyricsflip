@@ -1,0 +1,22 @@
+[
+  {
+    "genre": 1,
+    "artist": "O'Brien & \"The Quotes\"",
+    "title": "Don't Break $HOME",
+    "year": 2001,
+    "difficulty": 1,
+    "lyrics": "I'm walking \"here\"\nthen a line break\n\tand a tab \\ backslash; $(echo nope) `tick`",
+    "source": "fixture",
+    "license": "fixture"
+  },
+  {
+    "genre": 2,
+    "artist": "Second Artist",
+    "title": "Multi-line Chorus",
+    "year": 1999,
+    "difficulty": 2,
+    "lyrics": "Line one,\nline two's end\n\nafter a blank line",
+    "source": "fixture",
+    "license": "fixture"
+  }
+]

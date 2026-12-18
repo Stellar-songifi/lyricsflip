@@ -38,7 +38,7 @@
     "loadingRound": "Loading round…",
     "connectWalletToJoin": "Connect your wallet to join round {id}.",
     "connectWallet": "Connect wallet",
-    "players": "Players ({count})",
+    "players": "{count, plural, =0 {No players} one {# player} other {# players}}",
     "round": "Round {id}",
     "waitingForOpponent": "Waiting for the first card…"
   },
@@ -128,6 +128,7 @@
     "title": "Have fun guessing the lyrics to your favourite song",
     "subtitle": "You could have fun, wager against yourself or wager against friends and earn while you are at it.",
     "continueWith": "Continue with {wallet}",
+    "signatureRejected": "You rejected the signature request. Try again when you are ready.",
     "or": "or",
     "connectWallet": "Connect Wallet",
     "brandLyric": "Lyrics",

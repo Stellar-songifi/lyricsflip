@@ -1,7 +1,9 @@
 'use client';
 
-import { useTranslations } from 'next-intl';
+import { useLocale, useTranslations } from 'next-intl';
 import { Button } from '@/components/atoms/button';
+import { isLocale } from '@/i18n/config';
+import { setLocaleCookie } from '@/i18n/cookie';
 import { GENRE_VALUES, type Genre } from '@/lib/stellar/types';
 import { useStellar } from '@/lib/stellar/hooks/use-stellar';
 import { generateInviteCode } from '@/lib/stellar/client';
@@ -9,7 +11,6 @@ import {
   getContractErrorCode,
   LyricsFlipErrorCode,
 } from '@/lib/stellar/errors';
-import { useTranslations } from 'next-intl';
 import { ArrowLeft } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useMemo, useState } from 'react';
@@ -28,6 +29,7 @@ const relativeAge = (createdAtSeconds: number | null, nowSeconds: number) => {
 
 export default function MultiplayerLobbyPage() {
   const t = useTranslations('lobby');
+  const locale = useLocale();
   const router = useRouter();
   const { systemCalls, account, connect } = useStellar();
   const [genre, setGenre] = useState<Genre>(GENRE_VALUES[0]);
@@ -42,12 +44,21 @@ export default function MultiplayerLobbyPage() {
   const [page, setPage] = useState(0);
 
   useEffect(() => {
-    const destination = new URLSearchParams(window.location.search).get('roundId');
+    const params = new URLSearchParams(window.location.search);
+    // Shared invite links carry the sender's locale; adopt it so the invitee
+    // sees the same language. The refresh re-renders the page in that locale.
+    const sharedLocale = params.get('locale');
+    if (isLocale(sharedLocale) && sharedLocale !== locale) {
+      document.cookie = setLocaleCookie(sharedLocale);
+      router.refresh();
+    }
+
+    const destination = params.get('roundId');
     if (destination && /^\d+$/.test(destination)) {
       setRoundId(destination);
       setInviteCode(new URLSearchParams(window.location.hash.slice(1)).get('invite') ?? '');
     }
-  }, []);
+  }, [locale, router]);
 
   const openRounds = useOpenRounds({ systemCalls });
   const profiles = useProfileStore((state) => state.profiles);

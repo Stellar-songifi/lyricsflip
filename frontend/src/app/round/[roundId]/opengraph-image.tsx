@@ -1,4 +1,9 @@
 import { ImageResponse } from "next/og";
+import {
+  describeRoundResult,
+  fetchRoundResult,
+  shortenAddress,
+} from "@/services/round-result-service";
 
 export const runtime = "edge";
 
@@ -9,58 +14,27 @@ export const size = {
 
 export const contentType = "image/png";
 
-type RoundResult = {
-  score: number;
-  genre: string;
-  rank: number;
-  winner?: string;
-};
-
-async function getRoundResult(roundId: string): Promise<RoundResult> {
-  const fallback: RoundResult = {
+/** Result used for the card; falls back to neutral values if unavailable. */
+async function getRoundResult(roundId: string) {
+  try {
+    const result = await fetchRoundResult(roundId);
+    if (result) return result;
+  } catch {
+    // Fall through to the neutral card below
+  }
+  return {
+    roundId,
+    player: "",
     score: 0,
     genre: "Unknown",
     rank: 0,
-    winner: undefined,
+    totalPlayers: 0,
   };
-
-  try {
-    const baseUrl =
-      process.env.NEXT_PUBLIC_APP_URL ??
-      process.env.NEXT_PUBLIC_SITE_URL ??
-      "http://localhost:3000";
-
-    const res = await fetch(`${baseUrl}/api/rounds/${roundId}`, {
-      next: { revalidate: 60 },
-    });
-
-    if (!res.ok) {
-      return fallback;
-    }
-
-    const data = (await res.json()) as Partial<RoundResult>;
-
-    return {
-      score: typeof data.score === "number" ? data.score : fallback.score,
-      genre: typeof data.genre === "string" ? data.genre : fallback.genre,
-      rank: typeof data.rank === "number" ? data.rank : fallback.rank,
-      winner: typeof data.winner === "string" ? data.winner : undefined,
-    };
-  } catch {
-    return fallback;
-  }
-}
-
-/** Shortens a Stellar address to 6…4 format for display inside the OG image. */
-function shortenAddress(address: string): string {
-  if (!address || address.length <= 12) return address;
-  return `${address.slice(0, 6)}…${address.slice(-4)}`;
 }
 
 export async function generateAlt({ params }: { params: { roundId: string } }) {
-  const { score, genre, rank, winner } = await getRoundResult(params.roundId);
-  const winnerPart = winner ? `, won by ${shortenAddress(winner)}` : "";
-  return `Round result: ${score} points in ${genre}, rank #${rank}${winnerPart}`;
+  const result = await getRoundResult(params.roundId);
+  return `Round result: ${describeRoundResult(result)}`;
 }
 
 export const alt = "LyricsFlip round result";
@@ -70,7 +44,9 @@ export default async function Image({
 }: {
   params: { roundId: string };
 }) {
-  const { score, genre, rank, winner } = await getRoundResult(params.roundId);
+  const { score, genre, rank, player, totalPlayers } = await getRoundResult(
+    params.roundId,
+  );
 
   return new ImageResponse(
     (
@@ -153,7 +129,7 @@ export default async function Image({
           >
             {genre}
           </div>
-          {winner && (
+          {player && (
             <div
               style={{
                 marginTop: 12,
@@ -165,7 +141,7 @@ export default async function Image({
                 background: "rgba(255,255,255,0.12)",
               }}
             >
-              🏆 {shortenAddress(winner)}
+              Played by {shortenAddress(player)}
             </div>
           )}
         </div>
@@ -184,7 +160,9 @@ export default async function Image({
             alignSelf: "center",
           }}
         >
-          {rank > 0 ? `Rank #${rank}` : "Play now on LyricsFlip"}
+          {rank > 0
+            ? `Rank #${rank}${totalPlayers > 0 ? ` / ${totalPlayers}` : ""}`
+            : "Play now on LyricsFlip"}
         </div>
       </div>
     ),

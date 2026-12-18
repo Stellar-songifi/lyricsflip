@@ -1,7 +1,7 @@
 import { Copy, Lightbulb, X } from 'lucide-react';
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { useTranslations } from 'next-intl';
+import { useLocale, useTranslations } from 'next-intl';
 import type { Round } from '@/lib/stellar/types';
 import { formatAmount, WAGER_ASSET_CODE } from '@/lib/utils';
 
@@ -24,13 +24,15 @@ export default function ChallengeInvite({
   inviteCode: privateCode,
 }: ChallengeInviteProps) {
   const t = useTranslations('challengeInvite');
+  const locale = useLocale();
   const router = useRouter();
   const [isCopied, setIsCopied] = useState(false);
 
   const inviteCode = round.round_id.toString();
+  // The sender's locale travels with the link so the invitee sees the same language.
   const inviteLink =
     typeof window !== 'undefined'
-      ? `${window.location.origin}/multiplayer?roundId=${inviteCode}${
+      ? `${window.location.origin}/multiplayer?roundId=${inviteCode}&locale=${encodeURIComponent(locale)}${
           privateCode ? `#invite=${encodeURIComponent(privateCode)}` : ''
         }`
       : '';
@@ -73,8 +75,8 @@ export default function ChallengeInvite({
   };
 
   return (
-    <div className="w-full h-auto bg-black/10 flex justify-end p-10">
-      <div className="w-full max-w-[580px] min-h-[960px] h-full bg-white rounded-[16px] border-[1.5px] border-[#DBE2E8] p-[32px]">
+    <div className="w-full h-auto bg-black/10 flex justify-end p-4 sm:p-10">
+      <div className="w-full max-w-[580px] min-h-[960px] h-full bg-white rounded-[16px] border-[1.5px] border-[#DBE2E8] p-4 sm:p-[32px]">
         <div className="flex justify-end">
           <p
             className="hover:cursor-pointer w-fit p-1 border border-[#DBE1E7] rounded-full"
@@ -95,7 +97,7 @@ export default function ChallengeInvite({
           </p>
         </div>
 
-        <div className="flex justify-center items-center space-x-3 my-5">
+        <div className="flex flex-wrap justify-center items-center gap-3 my-5">
           <h1
             aria-label="invite Code"
             className="sm:text-[48px] text-[30px] font-[800]"
@@ -139,11 +141,11 @@ export default function ChallengeInvite({
           </p>
         </div>
 
-        <div className="w-full flex gap-[32px] mb-10 mt-20">
+        <div className="w-full flex flex-wrap gap-4 sm:gap-[32px] mb-10 mt-20">
           <button
             type="button"
             onClick={handleShareInvite}
-            className="w-full rounded-full bg-transparent border border-[#9747FF] hover:bg-[#9747FF] text-[#9747FF] py-[24px] hover:text-white text-[16px] font-[600] transition-all duration-200"
+            className="flex-1 basis-40 min-w-0 rounded-full bg-transparent border border-[#9747FF] hover:bg-[#9747FF] text-[#9747FF] py-[24px] px-4 hover:text-white text-[16px] font-[600] break-words transition-all duration-200"
           >
             {t('shareInviteLink')}
           </button>
@@ -151,7 +153,7 @@ export default function ChallengeInvite({
             type="button"
             onClick={onReady}
             disabled={isReady || isBusy}
-            className="w-full rounded-full bg-[#9747FF] border border-[#9747FF] hover:bg-transparent text-white py-[24px] hover:text-[#9747FF] text-[16px] font-[600] transition-all duration-200"
+            className="flex-1 basis-40 min-w-0 rounded-full bg-[#9747FF] border border-[#9747FF] hover:bg-transparent text-white py-[24px] px-4 hover:text-[#9747FF] text-[16px] font-[600] break-words transition-all duration-200"
           >
             {isReady
               ? t('waitingForPlayers')

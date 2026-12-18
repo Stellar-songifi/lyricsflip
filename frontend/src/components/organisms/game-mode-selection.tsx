@@ -2,6 +2,9 @@
 
 import { GameCard } from '../molecules/game-mode-card';
 import { Button } from '@/components/atoms/button';
+import { createConfig } from '@/lib/stellar/stellar-config';
+
+const WAGER_MODES = new Set(['single-player', 'multi-player']);
 
 export type GameOption = {
   id: string;
@@ -57,17 +60,49 @@ const gameOptions: GameOption[] = [
   },
 ];
 
-export function GameOptions({ onSelectGame }: { onSelectGame?: (gameId: string) => void }) {
+export function GameOptions({
+  onSelectGame,
+  wageringEnabled,
+}: {
+  onSelectGame?: (gameId: string) => void;
+  wageringEnabled?: boolean;
+}) {
+  const isWageringEnabled =
+    wageringEnabled ?? createConfig().wageringEnabled;
+
   return (
     <div className="flex flex-col gap-5">
+      {!isWageringEnabled && (
+        <div
+          role="status"
+          className="rounded-md border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-300"
+        >
+          Wagering is currently disabled in this environment. You can still play
+          Quick Game or Practice Mode below without a wallet.
+        </div>
+      )}
+
       <div className="grid gap-5 sm:grid-cols-2 w-full">
-        {gameOptions.map((game) => (
-          <GameCard
-            key={game.id}
-            game={game}
-            onSelect={onSelectGame ? () => onSelectGame(game.id) : undefined}
-          />
-        ))}
+        {gameOptions.map((game) => {
+          const isWagerDisabled = !isWageringEnabled && WAGER_MODES.has(game.id);
+          return (
+            <GameCard
+              key={game.id}
+              game={game}
+              disabled={isWagerDisabled}
+              disabledReason={
+                isWagerDisabled
+                  ? 'Wagering is currently disabled. Try Practice Mode below.'
+                  : undefined
+              }
+              onSelect={
+                !isWagerDisabled && onSelectGame
+                  ? () => onSelectGame(game.id)
+                  : undefined
+              }
+            />
+          );
+        })}
       </div>
 
       {/* Practice mode CTA — no wallet required */}

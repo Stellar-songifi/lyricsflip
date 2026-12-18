@@ -16,8 +16,9 @@ import type { QueryClient } from '@tanstack/react-query';
 import {
   type ContractErrorInfo,
   LYRICSFLIP_ERRORS,
-  parseContractError,
+  parseLocalizedContractError,
 } from './errors';
+import { getClientLocale } from '@/i18n/messages';
 import { useTxStore } from '@/store/tx-store';
 import { rpc } from '@stellar/stellar-sdk';
 import { createConfig } from './stellar-config';
@@ -237,7 +238,11 @@ export async function withManagedTx<T>(
       }
 
       // Permanent failure
-      const { message } = parseContractError(err, errors);
+      const { message } = parseLocalizedContractError(
+        err,
+        errors,
+        getClientLocale(),
+      );
       store.updateTx(txId, { status: 'failed', error: message });
       if (trackedHash) releasePending(trackedHash);
       toast.error(`${label} — failed: ${message}`, { id: toastId });

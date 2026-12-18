@@ -30,14 +30,19 @@ dev: check-stellar-cli ## Start the local quickstart + backend services and inst
 	$(COMPOSE) --profile soroban up -d postgres redis mailpit soroban
 	@echo "Waiting for the local Soroban RPC at $(LOCAL_RPC_URL) ..."
 	@for i in $$(seq 1 60); do \
-		if curl -sf -X POST -H 'Content-Type: application/json' \
+		resp=$$(curl -s -X POST -H 'Content-Type: application/json' \
 			-d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' \
-			$(LOCAL_RPC_URL) | grep -q healthy; then \
+			$(LOCAL_RPC_URL) || true); \
+		if echo "$$resp" | grep -q healthy; then \
 			echo "Soroban RPC is ready."; \
 			break; \
 		fi; \
 		if [ "$$i" -eq 60 ]; then \
-			echo "Soroban RPC did not become healthy; check: $(COMPOSE) logs soroban" >&2; \
+			echo "ERROR: Soroban RPC at $(LOCAL_RPC_URL) did not become healthy after 120s." >&2; \
+			echo "Last getHealth response: $${resp:-<no response>}" >&2; \
+			echo "Failing service status:" >&2; \
+			$(COMPOSE) ps soroban >&2 || true; \
+			echo "Next: inspect the service with: $(COMPOSE) logs --tail 100 soroban" >&2; \
 			exit 1; \
 		fi; \
 		sleep 2; \

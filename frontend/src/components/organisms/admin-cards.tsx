@@ -157,7 +157,12 @@ export const AdminCards = () => {
         e.preventDefault();
         const errors = validateCard(fields);
         setFieldErrors(errors);
-        if (Object.keys(errors).length || !systemCalls) return;
+        const firstInvalid = (Object.keys(errors) as (keyof CardFields)[])[0];
+        if (firstInvalid) {
+            document.getElementById(`card-${firstInvalid}`)?.focus();
+            return;
+        }
+        if (!systemCalls) return;
 
         setIsLoading(true);
         setError(null);
@@ -292,11 +297,15 @@ export const AdminCards = () => {
         }
     };
 
+    const errorProps = (name: keyof CardFields) => ({
+        "aria-invalid": fieldErrors[name] ? true : undefined,
+        "aria-describedby": fieldErrors[name] ? `card-${name}-error` : undefined,
+    });
     const field = (name: keyof CardFields, input: React.ReactNode) => (
         <div>
             <label htmlFor={`card-${name}`} className="block text-sm font-medium text-gray-700 capitalize">{name}</label>
             {input}
-            {fieldErrors[name] && <p className="text-red-500 text-sm mt-1">{fieldErrors[name]}</p>}
+            {fieldErrors[name] && <p id={`card-${name}-error`} className="text-red-500 text-sm mt-1">{fieldErrors[name]}</p>}
         </div>
     );
     const update = (name: keyof CardFields) =>
@@ -309,22 +318,22 @@ export const AdminCards = () => {
                 <h2 className="text-xl font-bold mb-4">{editingId !== null ? `Edit Card #${editingId}` : "Add Card"}</h2>
                 <form onSubmit={handleAddCard} className="space-y-4" noValidate>
                     {field("genre", (
-                        <select id="card-genre" value={fields.genre} onChange={update("genre")} className="w-full px-3 py-2 border rounded">
+                        <select id="card-genre" {...errorProps("genre")} value={fields.genre} onChange={update("genre")} className="w-full px-3 py-2 border rounded">
                             {GENRE_VALUES.map((g) => <option key={g} value={g}>{g}</option>)}
                         </select>
                     ))}
-                    {field("artist", <Input id="card-artist" value={fields.artist} onChange={update("artist")} />)}
-                    {field("title", <Input id="card-title" value={fields.title} onChange={update("title")} />)}
-                    {field("year", <Input id="card-year" type="number" value={fields.year} onChange={update("year")} />)}
+                    {field("artist", <Input id="card-artist" {...errorProps("artist")} value={fields.artist} onChange={update("artist")} />)}
+                    {field("title", <Input id="card-title" {...errorProps("title")} value={fields.title} onChange={update("title")} />)}
+                    {field("year", <Input id="card-year" type="number" {...errorProps("year")} value={fields.year} onChange={update("year")} />)}
                     {field("difficulty", (
-                        <select id="card-difficulty" value={fields.difficulty} onChange={update("difficulty")} className="w-full px-3 py-2 border rounded">
+                        <select id="card-difficulty" {...errorProps("difficulty")} value={fields.difficulty} onChange={update("difficulty")} className="w-full px-3 py-2 border rounded">
                             <option value="1">Easy (1)</option>
                             <option value="2">Medium (2)</option>
                             <option value="3">Hard (3)</option>
                         </select>
                     ))}
                     {field("lyrics", (
-                        <textarea id="card-lyrics" value={fields.lyrics} onChange={update("lyrics")} rows={4} className="w-full px-3 py-2 border rounded" />
+                        <textarea id="card-lyrics" {...errorProps("lyrics")} value={fields.lyrics} onChange={update("lyrics")} rows={4} className="w-full px-3 py-2 border rounded" />
                     ))}
                     {fields.lyrics && (
                         <div aria-label="Card preview">

@@ -124,6 +124,7 @@
     "title": "Amuse-toi à deviner les paroles de ta chanson préférée",
     "subtitle": "Amuse-toi, mise contre toi-même ou contre tes amis et gagne en profitant du voyage.",
     "continueWith": "Continuer avec {wallet}",
+    "signatureRejected": "Vous avez refusé la demande de signature. Réessayez quand vous le souhaitez.",
     "or": "ou",
     "connectWallet": "Connecter le portefeuille",
     "brandLyric": "Paroles",

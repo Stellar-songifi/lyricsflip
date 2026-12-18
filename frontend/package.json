@@ -21,6 +21,7 @@
     "analyze": "ANALYZE=true next build",
     "check:bundle-size": "node scripts/check-bundle-size.mjs",
     "env:testnet": "node scripts/setup-testnet-env.mjs",
+    "env:testnet:check": "node scripts/setup-testnet-env.mjs --check",
     "generate:bindings": "bash ../onchain/scripts/generate-bindings.sh",
     "contracts:deploy:local": "bash ../onchain/scripts/deploy.sh local",
     "contracts:seed:local": "bash ../onchain/scripts/seed-cards.sh local",

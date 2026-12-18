@@ -7,29 +7,42 @@ SHELL := /bin/bash
 COMPOSE ?= docker compose
 LOCAL_RPC_URL ?= http://localhost:8000/soroban/rpc
 LOCAL_FRIENDBOT_URL ?= http://localhost:8000/friendbot
+LOCAL_HORIZON_URL ?= http://localhost:8000
 LOCAL_PASSPHRASE ?= Standalone Network ; February 2017
 KEY_NAME ?= me
 
-.PHONY: help dev contracts deploy-local seed-local frontend backend test lint
+.PHONY: help check-stellar-cli dev contracts deploy-local seed-local frontend backend test lint
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z_-]+:.*## / { printf "  %-14s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 	@printf '\nDefault target: help\n'
 
-dev: ## Start the local quickstart + backend services and install dependencies
+check-stellar-cli:
+	@command -v stellar >/dev/null 2>&1 || { \
+		echo "ERROR: the Stellar CLI ('stellar') is not installed or not on PATH." >&2; \
+		echo "Install it (https://developers.stellar.org/docs/tools/cli), then re-run this command." >&2; \
+		exit 1; \
+	}
+
+dev: check-stellar-cli ## Start the local quickstart + backend services and install dependencies
 	npm install
 	@if command -v rustup >/dev/null 2>&1; then rustup target add wasm32v1-none; fi
 	$(COMPOSE) --profile soroban up -d postgres redis mailpit soroban
 	@echo "Waiting for the local Soroban RPC at $(LOCAL_RPC_URL) ..."
 	@for i in $$(seq 1 60); do \
-		if curl -sf -X POST -H 'Content-Type: application/json' \
+		resp=$$(curl -s -X POST -H 'Content-Type: application/json' \
 			-d '{"jsonrpc":"2.0","id":1,"method":"getHealth"}' \
-			$(LOCAL_RPC_URL) | grep -q healthy; then \
+			$(LOCAL_RPC_URL) || true); \
+		if echo "$$resp" | grep -q healthy; then \
 			echo "Soroban RPC is ready."; \
 			break; \
 		fi; \
 		if [ "$$i" -eq 60 ]; then \
-			echo "Soroban RPC did not become healthy; check: $(COMPOSE) logs soroban" >&2; \
+			echo "ERROR: Soroban RPC at $(LOCAL_RPC_URL) did not become healthy after 120s." >&2; \
+			echo "Last getHealth response: $${resp:-<no response>}" >&2; \
+			echo "Failing service status:" >&2; \
+			$(COMPOSE) ps soroban >&2 || true; \
+			echo "Next: inspect the service with: $(COMPOSE) logs --tail 100 soroban" >&2; \
 			exit 1; \
 		fi; \
 		sleep 2; \
@@ -45,6 +58,14 @@ dev: ## Start the local quickstart + backend services and install dependencies
 			echo "Funded $$addr from friendbot."; \
 		else \
 			echo "Friendbot could not fund $$addr: $$body" >&2; exit 1; \
+		fb_code=$$(curl -s -o /dev/null -w '%{http_code}' "$(LOCAL_FRIENDBOT_URL)?addr=$$addr"); \
+		if curl -sf "$(LOCAL_HORIZON_URL)/accounts/$$addr" | tr -d ' \n' | grep -q '"balance":"[1-9]'; then \
+			echo "Account $$addr is funded on the local network."; \
+		else \
+			echo "ERROR: account $$addr is not funded (Friendbot returned HTTP $$fb_code)." >&2; \
+			echo "Recoverable: make sure the quickstart is up ($(COMPOSE) ps soroban), then re-run: make dev" >&2; \
+			echo "Or fund it manually: curl -s '$(LOCAL_FRIENDBOT_URL)?addr=$$addr'" >&2; \
+			exit 1; \
 		fi
 
 contracts: ## Format-check, test, and build the Soroban contracts

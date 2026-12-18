@@ -133,7 +133,39 @@ if ((${#CARDS[@]} != CARD_COUNT)); then
   exit 1
 fi
 
-BATCH_TOTAL=$(((CARD_COUNT + BATCH_SIZE - 1) / BATCH_SIZE))
+# Progress is recorded per network and deployment (contract id), so an
+# interrupted run resumes against the same deployment only. After every
+# confirmed write, the card's key is appended to the progress file; on rerun,
+# recorded cards are skipped without sending any transaction.
+PROGRESS_DIR="${SEED_PROGRESS_DIR:-${ONCHAIN_DIR}/.seed-progress}"
+PROGRESS_FILE="${PROGRESS_DIR}/${NETWORK}-${CONTRACT_ID}.keys"
+declare -A DONE=()
+RESUMED=0
+
+if [[ -f "${PROGRESS_FILE}" ]]; then
+  while IFS= read -r key; do
+    [[ -n "${key}" ]] && DONE["${key}"]=1
+  done <"${PROGRESS_FILE}"
+  log "Resuming from ${PROGRESS_FILE} (${#DONE[@]} card(s) already recorded)"
+else
+  mkdir -p "${PROGRESS_DIR}"
+  : >"${PROGRESS_FILE}"
+fi
+
+# Stable key for a card: its artist, title and year as compact JSON.
+card_key() { jq -c '[.artist, .title, .year]' <<<"$1"; }
+
+REMAINING=()
+for card in "${CARDS[@]}"; do
+  if [[ -n "${DONE[$(card_key "${card}")]:-}" ]]; then
+    RESUMED=$((RESUMED + 1))
+  else
+    REMAINING+=("${card}")
+  fi
+done
+CARDS=("${REMAINING[@]}")
+
+BATCH_TOTAL=$(((${#CARDS[@]} + BATCH_SIZE - 1) / BATCH_SIZE))
 ADDED=0
 DUPLICATES=0
 FAILED=0
@@ -158,6 +190,11 @@ invoke() {
     "${arg_name}" "${value}" 2>&1
 }
 
+# Append the keys of cards (JSON array argument) that are now on chain.
+record_progress() {
+  jq -c '.[] | [.artist, .title, .year]' <<<"$1" >>"${PROGRESS_FILE}"
+}
+
 flush_batch() {
   local batch_json size output card card_output
   ((${#BATCH[@]} > 0)) || return 0
@@ -170,6 +207,7 @@ flush_batch() {
   if output="$(invoke add_cards --cards "${batch_json}")"; then
     ADDED=$((ADDED + size))
     WRITES=$((WRITES + 1))
+    record_progress "${batch_json}"
     log "  added ${size} card(s)"
   elif is_duplicate_error "${output}"; then
     # add_cards is atomic: one duplicate rejects the whole batch. Retry the
@@ -179,8 +217,10 @@ flush_batch() {
       if card_output="$(invoke add_card --card "${card}")"; then
         ADDED=$((ADDED + 1))
         WRITES=$((WRITES + 1))
+        record_progress "[${card}]"
       elif is_duplicate_error "${card_output}"; then
         DUPLICATES=$((DUPLICATES + 1))
+        record_progress "[${card}]"
       else
         printf '%s\n' "${card_output}" >&2
         FAILED=$((FAILED + 1))
@@ -203,7 +243,7 @@ for card in "${CARDS[@]}"; do
 done
 flush_batch
 
-log "Summary: ${ADDED}/${CARD_COUNT} card(s) added, ${DUPLICATES} duplicate(s) skipped, \
+log "Summary: ${ADDED}/${CARD_COUNT} card(s) added, ${RESUMED} recorded from earlier run(s), ${DUPLICATES} duplicate(s) skipped, \
 ${FAILED} failure(s), ${WRITES} successful write transaction(s)."
 
 if ((FAILED > 0)); then

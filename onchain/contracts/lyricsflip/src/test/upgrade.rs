@@ -2,7 +2,7 @@
 //! `execute_upgrade` and the `pending_upgrade` view.
 
 use super::*;
-use crate::{UpgradeScheduled, UPGRADE_DELAY_SECONDS};
+use crate::{ContractUpgraded, UpgradeScheduled, UPGRADE_DELAY_SECONDS};
 
 const UPGRADE_WASM: &[u8] = include_bytes!("../../../../fixtures/upgrade_v2.wasm");
 
@@ -109,4 +109,50 @@ fn rescheduling_replaces_the_candidate_hash() {
 
     client.schedule_upgrade(&owner, &second);
     assert_eq!(client.pending_upgrade().unwrap().wasm_hash, second);
+}
+
+// ---------------------------------------------------------------------------
+// #1202 — timing boundary at the documented delay
+// ---------------------------------------------------------------------------
+
+#[test]
+fn execution_is_rejected_before_eligibility_and_allowed_at_it() {
+    let (env, client, owner) = setup();
+    let hash = upload_candidate(&env);
+    client.schedule_upgrade(&owner, &hash);
+    let eligible_at = client.pending_upgrade().unwrap().eligible_at;
+    assert_eq!(eligible_at, NOW + UPGRADE_DELAY_SECONDS);
+
+    // One second early: rejected, and the candidate stays pending.
+    env.ledger().set_timestamp(eligible_at - 1);
+    assert_eq!(
+        client.try_execute_upgrade(&owner),
+        Err(Ok(Error::UpgradeNotEligible.into()))
+    );
+    assert_eq!(client.pending_upgrade().unwrap().wasm_hash, hash);
+    assert_eq!(client.version(), crate::VERSION);
+
+    // Exactly at eligibility: installed.
+    env.ledger().set_timestamp(eligible_at);
+    client.execute_upgrade(&owner);
+
+    assert_emitted(
+        &env,
+        &client.address,
+        ContractUpgraded {
+            owner: owner.clone(),
+            new_wasm_hash: hash.clone(),
+            old_version: crate::VERSION,
+            new_version: crate::VERSION,
+        },
+    );
+    // The fixture WASM reports version 2 and no longer has the pending view,
+    // so check the cleared pending entry directly in storage.
+    assert_eq!(client.version(), 2);
+    env.as_contract(&client.address, || {
+        assert!(!env
+            .storage()
+            .instance()
+            .has(&crate::DataKey::PendingUpgrade));
+    });
 }

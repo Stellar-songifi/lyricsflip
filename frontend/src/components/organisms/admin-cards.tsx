@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/atoms/button";
 import { Input } from "@/components/atoms/input";
+import { LyricCard } from "@/components/organisms/lyric-card";
 import { useStellar } from "@/lib/stellar/hooks/use-stellar";
 import { GENRE_VALUES, type Card, type Genre } from "@/lib/stellar/types";
 
@@ -325,6 +326,15 @@ export const AdminCards = () => {
                     {field("lyrics", (
                         <textarea id="card-lyrics" value={fields.lyrics} onChange={update("lyrics")} rows={4} className="w-full px-3 py-2 border rounded" />
                     ))}
+                    {fields.lyrics && (
+                        <div aria-label="Card preview">
+                            <p className="text-sm font-medium text-gray-700 mb-2">Preview</p>
+                            <LyricCard
+                                lyrics={[{ text: fields.lyrics, title: fields.title || "Untitled", artist: fields.artist || "Unknown artist" }]}
+                                isFlipped={false}
+                            />
+                        </div>
+                    )}
                     <div className="flex gap-2">
                         <Button type="submit" disabled={isLoading}>
                             {isLoading ? "Saving..." : editingId !== null ? "Save Changes" : "Add Card"}

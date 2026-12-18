@@ -12,6 +12,7 @@
  * Part of Issue #906 / LF-320.
  */
 import type { Metadata } from "next";
+import { pickPublicRoundPreview, SHARE_CACHE_SECONDS } from "./round-preview";
 import {
   describeRoundResult,
   fetchRoundResult,
@@ -28,7 +29,22 @@ export async function generateMetadata({
   params: { roundId: string };
 }): Promise<Metadata> {
   const { roundId } = params;
+  // Encode the ID so it cannot change the path or query of the URLs below.
+  const safeId = encodeURIComponent(roundId);
 
+  // Try to fetch real round data for a richer description; fall back
+  // gracefully so the layout never throws.
+  let description = `See the results for LyricsFlip round ${safeId}.`;
+  let title = "Round Results | LyricsFlip";
+
+  try {
+    const res = await fetch(`${APP_URL}/api/rounds/${safeId}`, {
+      next: { revalidate: SHARE_CACHE_SECONDS },
+    });
+    if (res.ok) {
+      const { score, genre, rank } = pickPublicRoundPreview(await res.json());
+      title = `${score} pts in ${genre} | LyricsFlip`;
+      description = `Scored ${score} points in ${genre}${rank > 0 ? `, ranked #${rank}` : ""}. Round complete on LyricsFlip.`;
   // Use the same indexer record as the results page so the preview reports
   // the same outcome. Fall back gracefully so the layout never throws.
   let description = `See the results for LyricsFlip round ${roundId}.`;
@@ -44,7 +60,7 @@ export async function generateMetadata({
     // Ignore — fall back to defaults above
   }
 
-  const ogImageUrl = `${APP_URL}/round/${roundId}/opengraph-image`;
+  const ogImageUrl = `${APP_URL}/round/${safeId}/opengraph-image`;
 
   return {
     title,
@@ -53,7 +69,7 @@ export async function generateMetadata({
       title,
       description,
       type: "website",
-      url: `${APP_URL}/round/${roundId}`,
+      url: `${APP_URL}/round/${safeId}`,
       images: [
         {
           url: ogImageUrl,

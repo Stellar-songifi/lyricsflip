@@ -1,5 +1,11 @@
 import { ImageResponse } from "next/og";
 import {
+  clampLabel,
+  IMAGE_GENRE_MAX_CHARS,
+  pickPublicRoundPreview,
+  SHARE_CACHE_SECONDS,
+  shareFooterLabel,
+} from "./round-preview";
   describeRoundResult,
   fetchRoundResult,
   shortenAddress,
@@ -30,6 +36,41 @@ async function getRoundResult(roundId: string) {
     rank: 0,
     totalPlayers: 0,
   };
+
+  try {
+    const baseUrl =
+      process.env.NEXT_PUBLIC_APP_URL ??
+      process.env.NEXT_PUBLIC_SITE_URL ??
+      "http://localhost:3000";
+
+    const res = await fetch(
+      `${baseUrl}/api/rounds/${encodeURIComponent(roundId)}`,
+      {
+        next: { revalidate: SHARE_CACHE_SECONDS },
+      },
+    );
+
+    if (!res.ok) {
+      return fallback;
+    }
+
+    // Only public fields are read (see round-preview.ts); invitation tokens never reach the image.
+    const data = (await res.json()) as Record<string, unknown>;
+    const preview = pickPublicRoundPreview(data);
+
+    return {
+      ...preview,
+      winner: typeof data.winner === "string" ? data.winner : undefined,
+    };
+  } catch {
+    return fallback;
+  }
+}
+
+/** Shortens a Stellar address to 6…4 format for display inside the OG image. */
+function shortenAddress(address: string): string {
+  if (!address || address.length <= 12) return address;
+  return `${address.slice(0, 6)}…${address.slice(-4)}`;
 }
 
 export async function generateAlt({ params }: { params: { roundId: string } }) {
@@ -127,7 +168,7 @@ export default async function Image({
               opacity: 0.9,
             }}
           >
-            {genre}
+            {clampLabel(genre, IMAGE_GENRE_MAX_CHARS)}
           </div>
           {player && (
             <div
@@ -139,6 +180,9 @@ export default async function Image({
                 padding: "6px 20px",
                 borderRadius: 9999,
                 background: "rgba(255,255,255,0.12)",
+                maxWidth: 900,
+                whiteSpace: "nowrap",
+                overflow: "hidden",
               }}
             >
               Played by {shortenAddress(player)}
@@ -160,6 +204,7 @@ export default async function Image({
             alignSelf: "center",
           }}
         >
+          {shareFooterLabel(rank)}
           {rank > 0
             ? `Rank #${rank}${totalPlayers > 0 ? ` / ${totalPlayers}` : ""}`
             : "Play now on LyricsFlip"}

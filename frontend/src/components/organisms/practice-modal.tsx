@@ -47,6 +47,8 @@ export function PracticeModal() {
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const announceRef = useRef<HTMLDivElement>(null);
   const optionsRef = useRef<HTMLUListElement>(null);
+  /** Index of the card whose answer has been locked in (synchronous guard). */
+  const lockedCardRef = useRef<number | null>(null);
   const nextButtonRef = useRef<HTMLButtonElement>(null);
 
   /* ------------------------------------------------------------------ */
@@ -59,6 +61,7 @@ export function PracticeModal() {
     setIndex(0);
     setStates([]);
     setTimeLeft(CARD_TIME);
+    lockedCardRef.current = null;
 
     fetchPracticeRound()
       .then(({ cards: fetched }) => {
@@ -121,6 +124,7 @@ export function PracticeModal() {
   const revealCard = useCallback(
     (cardIndex: number) => {
       clearInterval(timerRef.current!);
+      lockedCardRef.current = cardIndex;
       setStates((prev) =>
         prev.map((s, i) => (i === cardIndex ? { ...s, revealed: true } : s)),
       );
@@ -132,7 +136,9 @@ export function PracticeModal() {
   );
 
   const handleSelect = (option: string) => {
-    if (states[index]?.revealed) return;
+    // Ref-based guard: state may not have re-rendered yet on a rapid second activation.
+    if (lockedCardRef.current === index || states[index]?.revealed) return;
+    lockedCardRef.current = index;
     clearInterval(timerRef.current!);
     setStates((prev) =>
       prev.map((s, i) =>

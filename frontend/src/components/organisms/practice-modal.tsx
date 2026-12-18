@@ -46,6 +46,8 @@ export function PracticeModal() {
   const [timeLeft, setTimeLeft] = useState(CARD_TIME);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const announceRef = useRef<HTMLDivElement>(null);
+  const optionsRef = useRef<HTMLUListElement>(null);
+  const nextButtonRef = useRef<HTMLButtonElement>(null);
 
   /* ------------------------------------------------------------------ */
   /* Load cards when the modal opens                                      */
@@ -98,6 +100,20 @@ export function PracticeModal() {
     return () => clearInterval(timerRef.current!);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [stage, index]);
+
+  /* ------------------------------------------------------------------ */
+  /* Keyboard focus: keep focus on the active card                         */
+  /* ------------------------------------------------------------------ */
+  useEffect(() => {
+    if (stage !== 'playing') return;
+    if (states[index]?.revealed) {
+      // Answer locked in: move focus to Next so Enter advances the game.
+      nextButtonRef.current?.focus();
+    } else {
+      // New prompt: move focus to the first answer option.
+      optionsRef.current?.querySelector<HTMLButtonElement>('button')?.focus();
+    }
+  }, [stage, index, states]);
 
   /* ------------------------------------------------------------------ */
   /* Helpers                                                               */
@@ -193,7 +209,7 @@ export function PracticeModal() {
         </div>
 
         {/* Options */}
-        <ul className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        <ul ref={optionsRef} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {card.options.map((opt) => {
             const isSelected = state.selected === opt;
             const isCorrect = opt === card.title;
@@ -240,6 +256,7 @@ export function PracticeModal() {
               {card.year}
             </div>
             <Button
+              ref={nextButtonRef}
               variant="purple"
               size="full"
               onClick={handleNext}

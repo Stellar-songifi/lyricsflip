@@ -6,6 +6,24 @@
  */
 import { test, expect } from './fixtures';
 
+test.describe('Practice mode with reduced motion', () => {
+  test.use({ reducedMotion: 'reduce' });
+
+  test('reveal shows the answer immediately after guessing', async ({ page }) => {
+    await page.goto('/');
+    await page.getByRole('button', { name: /try it/i }).click();
+    const dialog = page.getByRole('dialog', { name: /practice round/i });
+    await expect(dialog).toBeVisible();
+
+    const firstOption = dialog.locator('ul li button').first();
+    await firstOption.click();
+
+    // Reveal is visible without waiting for any animation to finish.
+    await expect(dialog.getByRole('button', { name: /next card|see results/i })).toBeVisible({ timeout: 1_000 });
+    await expect(dialog.locator('ul li button[disabled]').first()).toBeVisible();
+  });
+});
+
 test.describe('Practice mode', () => {
   test('visitor can open the practice modal from the home page', async ({ page }) => {
     await page.goto('/');

@@ -13,7 +13,8 @@ interface NftBadgeGalleryProps {
  * Part of Issue #476 / LF-059.
  */
 export function NftBadgeGallery({ address }: NftBadgeGalleryProps) {
-  const { nfts, isLoading, error, refresh, retryBadge } = useOwnedNfts(address);
+  const { nfts, isLoading, isLoadingMore, hasMore, error, refresh, loadMore, retryBadge } =
+    useOwnedNfts(address);
 
   if (!address) {
     return (
@@ -89,6 +90,19 @@ export function NftBadgeGallery({ address }: NftBadgeGalleryProps) {
           ))}
         </ul>
       )}
+
+      {/* Further pages of badges are loaded on request */}
+      {hasMore && (
+        <div className="flex justify-center mt-6">
+          <button
+            onClick={loadMore}
+            disabled={isLoadingMore}
+            className="text-sm font-medium text-purple-600 border border-purple-200 rounded-full px-4 py-2 hover:bg-purple-50 focus-visible:ring-2 focus-visible:ring-purple-500 disabled:opacity-50"
+          >
+            {isLoadingMore ? 'Loading more…' : 'Load more badges'}
+          </button>
+        </div>
+      )}
     </section>
   );
 }
@@ -126,12 +140,16 @@ function BadgeCard({ nft, onRetry }: { nft: NftMetadata; onRetry: () => void }) 
         <img
           src={nft.image}
           alt={label}
+          loading="lazy"
+          decoding="async"
           className="w-16 h-16 object-contain mb-3 rounded-full"
         />
       ) : (
         <img
           src="/newbadge.png"
           alt={label}
+          loading="lazy"
+          decoding="async"
           className="w-16 h-16 object-contain mb-3 rounded-full"
         />
       )}

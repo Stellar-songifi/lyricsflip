@@ -48,10 +48,10 @@ contracts: ## Format-check, test, and build the Soroban contracts
 	cd onchain && cargo build --target wasm32v1-none --release
 
 deploy-local: ## Build and deploy both contracts to the local quickstart network
-	bash onchain/scripts/deploy.sh local
+	STELLAR_IDENTITY=$(KEY_NAME) bash onchain/scripts/deploy.sh local
 
 seed-local: ## Seed the local game contract with the song catalogue
-	bash onchain/scripts/seed-cards.sh local
+	STELLAR_IDENTITY=$(KEY_NAME) bash onchain/scripts/seed-cards.sh local
 
 frontend: ## Start the Next.js dev server on http://localhost:3000
 	npm --prefix frontend run dev

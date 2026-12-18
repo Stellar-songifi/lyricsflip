@@ -125,6 +125,8 @@ export const AdminCards = () => {
     const [editingId, setEditingId] = useState<bigint | null>(null);
     // Field values the draft is compared against: the card as loaded when editing started, or empty for a new card.
     const [baseline, setBaseline] = useState<CardFields>(emptyFields);
+    // Set when the card changed on-chain after this editor opened it, until they review and decide.
+    const [conflict, setConflict] = useState<{ latest: CardFields; changed: (keyof CardFields)[] } | null>(null);
 
     const isDirty = !sameFields(fields, baseline);
 
@@ -174,26 +176,52 @@ export const AdminCards = () => {
         (row) => Object.keys(row.errors).length > 0,
     ).length;
 
-    const handleAddCard = async (e: React.FormEvent) => {
-        e.preventDefault();
-        const errors = validateCard(fields);
-        setFieldErrors(errors);
-        if (Object.keys(errors).length || !systemCalls) return;
-
+    const submitCard = async (overwrite: boolean) => {
+        if (!systemCalls) return;
         setIsLoading(true);
         setError(null);
         try {
-            if (editingId !== null) await systemCalls.updateCard(editingId, toCard(fields));
-            else await systemCalls.addCard(toCard(fields));
+            if (editingId !== null) {
+                if (!overwrite) {
+                    // Compare the latest source record with the one this editor opened before writing.
+                    const latest = fromCard(await systemCalls.getCard(editingId));
+                    const changed = (Object.keys(emptyFields) as (keyof CardFields)[]).filter((key) => latest[key] !== baseline[key]);
+                    if (changed.length > 0) {
+                        setConflict({ latest, changed });
+                        return;
+                    }
+                }
+                await systemCalls.updateCard(editingId, toCard(fields));
+            } else {
+                await systemCalls.addCard(toCard(fields));
+            }
             setFields(emptyFields);
             setBaseline(emptyFields);
             setEditingId(null);
+            setConflict(null);
             await loadCatalogue();
         } catch (err) {
             setError(err instanceof Error ? err.message : "Failed to save card");
         } finally {
             setIsLoading(false);
         }
+    };
+
+    const handleAddCard = async (e: React.FormEvent) => {
+        e.preventDefault();
+        const errors = validateCard(fields);
+        setFieldErrors(errors);
+        if (Object.keys(errors).length || !systemCalls) return;
+        await submitCard(false);
+    };
+
+    // Replaces the draft with the latest on-chain values, discarding this editor's changes.
+    const loadLatest = () => {
+        if (!conflict) return;
+        setFields(conflict.latest);
+        setBaseline(conflict.latest);
+        setConflict(null);
+        setFieldErrors({});
     };
 
     const handleEdit = (card: Card) => {
@@ -203,6 +231,7 @@ export const AdminCards = () => {
         setFields(loaded);
         setBaseline(loaded);
         setFieldErrors({});
+        setConflict(null);
     };
 
     const cancelEdit = () => {
@@ -210,6 +239,7 @@ export const AdminCards = () => {
         setFields(emptyFields);
         setBaseline(emptyFields);
         setFieldErrors({});
+        setConflict(null);
     };
 
     const handleCancel = () => {
@@ -356,6 +386,33 @@ export const AdminCards = () => {
                     {field("lyrics", (
                         <textarea id="card-lyrics" value={fields.lyrics} onChange={update("lyrics")} rows={4} className="w-full px-3 py-2 border rounded" />
                     ))}
+                    {conflict && (
+                        <div role="alert" className="border border-amber-300 bg-amber-50 rounded p-3 space-y-3">
+                            <p className="text-sm font-medium text-amber-900">
+                                This card was changed by someone else after you opened it. Review the changed fields before overwriting.
+                            </p>
+                            <table className="w-full text-sm">
+                                <thead>
+                                    <tr className="text-left">
+                                        <th className="p-1">Field</th><th className="p-1">Your draft</th><th className="p-1">Latest saved</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {conflict.changed.map((key) => (
+                                        <tr key={key}>
+                                            <td className="p-1 capitalize">{key}</td>
+                                            <td className="p-1 break-words">{fields[key]}</td>
+                                            <td className="p-1 break-words">{conflict.latest[key]}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                            <div className="flex gap-2">
+                                <Button type="button" onClick={() => submitCard(true)} disabled={isLoading}>Overwrite with my changes</Button>
+                                <Button type="button" onClick={loadLatest} disabled={isLoading}>Load latest</Button>
+                            </div>
+                        </div>
+                    )}
                     <div className="flex gap-2">
                         <Button type="submit" disabled={isLoading}>
                             {isLoading ? "Saving..." : editingId !== null ? "Save Changes" : "Add Card"}

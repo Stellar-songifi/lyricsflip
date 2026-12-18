@@ -51,6 +51,13 @@ dev: check-stellar-cli ## Start the local quickstart + backend services and inst
 		stellar keys generate --global $(KEY_NAME); \
 	fi
 	@addr=$$(stellar keys address $(KEY_NAME)); \
+		body=$$(curl -s "$(LOCAL_FRIENDBOT_URL)?addr=$$addr" || true); \
+		if echo "$$body" | grep -qi 'already'; then \
+			echo "$$addr is already funded; reusing it (re-runs keep the existing state)."; \
+		elif echo "$$body" | grep -q '"hash"'; then \
+			echo "Funded $$addr from friendbot."; \
+		else \
+			echo "Friendbot could not fund $$addr: $$body" >&2; exit 1; \
 		fb_code=$$(curl -s -o /dev/null -w '%{http_code}' "$(LOCAL_FRIENDBOT_URL)?addr=$$addr"); \
 		if curl -sf "$(LOCAL_HORIZON_URL)/accounts/$$addr" | tr -d ' \n' | grep -q '"balance":"[1-9]'; then \
 			echo "Account $$addr is funded on the local network."; \
@@ -67,10 +74,10 @@ contracts: ## Format-check, test, and build the Soroban contracts
 	cd onchain && cargo build --target wasm32v1-none --release
 
 deploy-local: ## Build and deploy both contracts to the local quickstart network
-	bash onchain/scripts/deploy.sh local
+	STELLAR_IDENTITY=$(KEY_NAME) bash onchain/scripts/deploy.sh local
 
 seed-local: ## Seed the local game contract with the song catalogue
-	bash onchain/scripts/seed-cards.sh local
+	STELLAR_IDENTITY=$(KEY_NAME) bash onchain/scripts/seed-cards.sh local
 
 frontend: ## Start the Next.js dev server on http://localhost:3000
 	npm --prefix frontend run dev

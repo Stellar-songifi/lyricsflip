@@ -38,7 +38,7 @@
     "loadingRound": "Loading round…",
     "connectWalletToJoin": "Connect your wallet to join round {id}.",
     "connectWallet": "Connect wallet",
-    "players": "Players ({count})",
+    "players": "{count, plural, =0 {No players} one {# player} other {# players}}",
     "round": "Round {id}",
     "waitingForOpponent": "Waiting for the first card…"
   },

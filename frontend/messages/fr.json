@@ -34,7 +34,7 @@
     "loadingRound": "Chargement de la partie…",
     "connectWalletToJoin": "Connectez votre portefeuille pour rejoindre la partie {id}.",
     "connectWallet": "Connecter le portefeuille",
-    "players": "{count} joueurs",
+    "players": "{count, plural, =0 {Aucun joueur} one {# joueur} other {# joueurs}}",
     "round": "Partie {id}",
     "waitingForOpponent": "En attente de la première carte…"
   },

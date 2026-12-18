@@ -35,7 +35,10 @@ ONCHAIN_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 REPO_ROOT="$(cd "${ONCHAIN_DIR}/.." && pwd)"
 FRONTEND_ENV="${REPO_ROOT}/frontend/.env.local"
 
-IDENTITY="me"
+# Stellar CLI identity that owns and deploys the contracts. Defaults to "me";
+# `make deploy-local KEY_NAME=<name>` sets it so several local projects on one
+# workstation each deploy with their own key.
+IDENTITY="${STELLAR_IDENTITY:-me}"
 CARDS_PER_ROUND=5
 # The escrow contract is built below but not deployed yet (LF-013); leave the
 # frontend variable empty until wagering is wired end to end.

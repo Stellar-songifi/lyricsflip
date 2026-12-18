@@ -1,4 +1,5 @@
 import { ImageResponse } from "next/og";
+import { pickPublicRoundPreview } from "./round-preview";
 
 export const runtime = "edge";
 
@@ -30,20 +31,23 @@ async function getRoundResult(roundId: string): Promise<RoundResult> {
       process.env.NEXT_PUBLIC_SITE_URL ??
       "http://localhost:3000";
 
-    const res = await fetch(`${baseUrl}/api/rounds/${roundId}`, {
-      next: { revalidate: 60 },
-    });
+    const res = await fetch(
+      `${baseUrl}/api/rounds/${encodeURIComponent(roundId)}`,
+      {
+        next: { revalidate: 60 },
+      },
+    );
 
     if (!res.ok) {
       return fallback;
     }
 
-    const data = (await res.json()) as Partial<RoundResult>;
+    // Only public fields are read (see round-preview.ts); invitation tokens never reach the image.
+    const data = (await res.json()) as Record<string, unknown>;
+    const preview = pickPublicRoundPreview(data);
 
     return {
-      score: typeof data.score === "number" ? data.score : fallback.score,
-      genre: typeof data.genre === "string" ? data.genre : fallback.genre,
-      rank: typeof data.rank === "number" ? data.rank : fallback.rank,
+      ...preview,
       winner: typeof data.winner === "string" ? data.winner : undefined,
     };
   } catch {

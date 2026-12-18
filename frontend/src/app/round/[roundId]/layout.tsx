@@ -12,6 +12,7 @@
  * Part of Issue #906 / LF-320.
  */
 import type { Metadata } from "next";
+import { pickPublicRoundPreview } from "./round-preview";
 
 const APP_URL =
   process.env.NEXT_PUBLIC_APP_URL ??
@@ -24,26 +25,20 @@ export async function generateMetadata({
   params: { roundId: string };
 }): Promise<Metadata> {
   const { roundId } = params;
+  // Encode the ID so it cannot change the path or query of the URLs below.
+  const safeId = encodeURIComponent(roundId);
 
   // Try to fetch real round data for a richer description; fall back
   // gracefully so the layout never throws.
-  let description = `See the results for LyricsFlip round ${roundId}.`;
+  let description = `See the results for LyricsFlip round ${safeId}.`;
   let title = "Round Results | LyricsFlip";
 
   try {
-    const res = await fetch(`${APP_URL}/api/rounds/${roundId}`, {
+    const res = await fetch(`${APP_URL}/api/rounds/${safeId}`, {
       next: { revalidate: 60 },
     });
     if (res.ok) {
-      const data = (await res.json()) as {
-        score?: number;
-        genre?: string;
-        rank?: number;
-        winner?: string;
-      };
-      const score = data.score ?? 0;
-      const genre = data.genre ?? "Unknown";
-      const rank = data.rank ?? 0;
+      const { score, genre, rank } = pickPublicRoundPreview(await res.json());
       title = `${score} pts in ${genre} | LyricsFlip`;
       description = `Scored ${score} points in ${genre}${rank > 0 ? `, ranked #${rank}` : ""}. Play LyricsFlip!`;
     }
@@ -51,7 +46,7 @@ export async function generateMetadata({
     // Ignore — fall back to defaults above
   }
 
-  const ogImageUrl = `${APP_URL}/round/${roundId}/opengraph-image`;
+  const ogImageUrl = `${APP_URL}/round/${safeId}/opengraph-image`;
 
   return {
     title,
@@ -60,7 +55,7 @@ export async function generateMetadata({
       title,
       description,
       type: "website",
-      url: `${APP_URL}/round/${roundId}`,
+      url: `${APP_URL}/round/${safeId}`,
       images: [
         {
           url: ogImageUrl,

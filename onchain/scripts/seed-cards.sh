@@ -185,7 +185,79 @@ flush_batch
 log "Summary: ${ADDED}/${CARD_COUNT} card(s) added, ${DUPLICATES} duplicate(s) skipped, \
 ${FAILED} failure(s), ${WRITES} successful write transaction(s)."
 
+# ---------------------------------------------------------------------------
+# Verify the stored catalogue
+# ---------------------------------------------------------------------------
+# Reads every card back with the admin-only get_cards query and compares the
+# stored content fields with seed/songs.json. Cards are compared by content,
+# not card_id, because the contract assigns the ids. A missing, extra, or
+# mismatched card (any differing field) fails verification.
+VERIFY_PAGE_SIZE=20
+VERIFY_FAILED=0
+VERIFY_FIELDS='{genre, artist, title, year, difficulty, lyrics}'
+
+# Read-only invoke: stdout only, so the JSON result can be parsed.
+query() {
+  stellar contract invoke \
+    --id "${CONTRACT_ID}" \
+    --source "${IDENTITY}" \
+    "${NETWORK_ARGS[@]}" \
+    -- "$@" 2>/dev/null
+}
+
+# Prints one normalised JSON line per stored card, sorted.
+fetch_stored_cards() {
+  local total start=0 page
+  local pages=()
+
+  total="$(query get_cards_count)" || return 1
+  while ((start < total)); do
+    page="$(query get_cards --caller "${OWNER_ADDRESS}" \
+      --start "${start}" --limit "${VERIFY_PAGE_SIZE}")" || return 1
+    pages+=("${page}")
+    start=$((start + VERIFY_PAGE_SIZE))
+  done
+
+  if ((${#pages[@]} == 0)); then
+    echo "[]"
+  else
+    printf '%s\n' "${pages[@]}" | jq -s 'add // []' \
+      | jq -r ".[] | ${VERIFY_FIELDS} | tojson" | sort
+  fi
+}
+
+verify_catalogue() {
+  local expected actual diff_output
+
+  log "Verifying stored cards against ${CARDS_JSON}…"
+
+  expected="$(jq -r ".[] | ${VERIFY_FIELDS} | tojson" "${CARDS_JSON}" | sort)"
+
+  if ! actual="$(fetch_stored_cards)"; then
+    echo "ERROR: could not read cards back from ${CONTRACT_ID}." >&2
+    VERIFY_FAILED=1
+    return
+  fi
+
+  if diff_output="$(diff <(printf '%s\n' "${expected}") <(printf '%s\n' "${actual}"))"; then
+    log "Verification passed: ${CARD_COUNT} stored card(s) match the seed file."
+  else
+    echo "ERROR: stored cards do not match ${CARDS_JSON}." >&2
+    echo "Lines starting with '<' are expected but missing or different on-chain;" >&2
+    echo "lines starting with '>' are stored but not expected:" >&2
+    printf '%s\n' "${diff_output}" >&2
+    VERIFY_FAILED=1
+  fi
+}
+
+verify_catalogue
+
 if ((FAILED > 0)); then
   echo "ERROR: ${FAILED} card(s) could not be added." >&2
+  exit 1
+fi
+
+if ((VERIFY_FAILED > 0)); then
+  echo "ERROR: verification failed; the stored catalogue does not match the seed file." >&2
   exit 1
 fi

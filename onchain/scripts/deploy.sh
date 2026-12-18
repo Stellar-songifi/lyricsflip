@@ -244,6 +244,13 @@ fi
 # Update deployment file defaults if present
 DEPLOYMENT_FILE="${REPO_ROOT}/deployments/${NETWORK}.json"
 if [[ -f "${DEPLOYMENT_FILE}" ]] && command -v jq &>/dev/null; then
+  # #1206: record the source revision the WASM was built from so a rebuild
+  # at that commit can be compared against the published digests
+  # (deployments/check-artifact.cjs).
+  SOURCE_REV="$(git -C "${REPO_ROOT}" rev-parse HEAD 2>/dev/null || echo "")"
+  if [[ -n "$(git -C "${REPO_ROOT}" status --porcelain -- onchain 2>/dev/null || true)" ]]; then
+    log "WARNING: onchain/ has uncommitted changes; ${SOURCE_REV} does not exactly describe these WASM builds."
+  fi
   log "Updating ${DEPLOYMENT_FILE}…"
   jq --arg g "${LYRICSFLIP_CONTRACT_ID}" \
      --arg e "${ESCROW_CONTRACT_ID}" \
@@ -252,7 +259,9 @@ if [[ -f "${DEPLOYMENT_FILE}" ]] && command -v jq &>/dev/null; then
      --arg gs "${LYRICSFLIP_WASM_SHA}" \
      --arg es "${ESCROW_WASM_SHA}" \
      --arg ns "${NFT_WASM_SHA}" \
+     --arg rev "${SOURCE_REV}" \
      '.lyricsflip = $g | .lyricsflipEscrow = $e | .lyricsflipNft = $n | .deployedAt = $d
+      | .commit = $rev
       | .wasm = ((.wasm // {}) + {lyricsflip: $gs, lyricsflipEscrow: $es, lyricsflipNft: $ns})' \
      "${DEPLOYMENT_FILE}" > "${DEPLOYMENT_FILE}.tmp" && mv "${DEPLOYMENT_FILE}.tmp" "${DEPLOYMENT_FILE}"
 fi

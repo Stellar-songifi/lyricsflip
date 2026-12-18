@@ -1,3 +1,6 @@
+import { defaultLocale, type Locale } from '@/i18n/config';
+import { getMessagesForLocale } from '@/i18n/messages';
+
 // ---------------------------------------------------------------------------
 // LyricsFlip contract error codes
 // Auto-synced from onchain/contracts/lyricsflip/src/errors.rs
@@ -285,6 +288,35 @@ export function describeContractError(
 export function isUserRejection(error: unknown): boolean {
   const text = error instanceof Error ? error.message : String(error);
   return /reject|declin|denied|cancel/i.test(text);
+}
+
+export interface LocalizedContractError {
+  code?: number;
+  message: string;
+  /** True when the message is a wallet rejection, which the user can simply retry. */
+  rejected: boolean;
+}
+
+/**
+ * Like {@link parseContractError}, but a wallet rejection is returned as the
+ * translated `wallet.signatureRejected` message for `locale`. Contract and
+ * network errors keep their existing messages.
+ */
+export function parseLocalizedContractError(
+  error: unknown,
+  tableOrContractId:
+    | Record<number, ContractErrorInfo>
+    | ContractId = 'lyricsflip',
+  locale: Locale = defaultLocale,
+): LocalizedContractError {
+  const parsed = parseContractError(error, tableOrContractId);
+  if (parsed.code === undefined && isUserRejection(error)) {
+    return {
+      message: getMessagesForLocale(locale).wallet.signatureRejected,
+      rejected: true,
+    };
+  }
+  return { ...parsed, rejected: false };
 }
 
 /**

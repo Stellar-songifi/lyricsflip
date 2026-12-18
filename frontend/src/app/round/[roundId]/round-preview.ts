@@ -21,3 +21,12 @@ export function pickPublicRoundPreview(payload: unknown): PublicRoundPreview {
     rank: typeof data.rank === "number" ? data.rank : 0,
   };
 }
+
+/** Max characters for a genre label on the share image (~44px font, 1072px usable width). */
+export const IMAGE_GENRE_MAX_CHARS = 32;
+
+/** Clamps a display label so it fits its measured slot on the share image. */
+export function clampLabel(text: string, maxChars: number): string {
+  if (text.length <= maxChars) return text;
+  return `${text.slice(0, Math.max(0, maxChars - 1))}…`;
+}

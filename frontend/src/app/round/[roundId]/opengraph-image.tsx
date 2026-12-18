@@ -1,5 +1,9 @@
 import { ImageResponse } from "next/og";
-import { pickPublicRoundPreview } from "./round-preview";
+import {
+  clampLabel,
+  IMAGE_GENRE_MAX_CHARS,
+  pickPublicRoundPreview,
+} from "./round-preview";
 
 export const runtime = "edge";
 
@@ -155,7 +159,7 @@ export default async function Image({
               opacity: 0.9,
             }}
           >
-            {genre}
+            {clampLabel(genre, IMAGE_GENRE_MAX_CHARS)}
           </div>
           {winner && (
             <div
@@ -167,6 +171,9 @@ export default async function Image({
                 padding: "6px 20px",
                 borderRadius: 9999,
                 background: "rgba(255,255,255,0.12)",
+                maxWidth: 900,
+                whiteSpace: "nowrap",
+                overflow: "hidden",
               }}
             >
               🏆 {shortenAddress(winner)}

@@ -2,7 +2,7 @@
 //! `execute_upgrade` and the `pending_upgrade` view.
 
 use super::*;
-use crate::UPGRADE_DELAY_SECONDS;
+use crate::{UpgradeScheduled, UPGRADE_DELAY_SECONDS};
 
 const UPGRADE_WASM: &[u8] = include_bytes!("../../../../fixtures/upgrade_v2.wasm");
 
@@ -64,4 +64,49 @@ fn cancel_without_schedule_is_rejected() {
         client.try_cancel_upgrade(&owner),
         Err(Ok(Error::UpgradeNotScheduled.into()))
     );
+}
+
+// ---------------------------------------------------------------------------
+// #1201 — operator-visible evidence of the proposed executable
+// ---------------------------------------------------------------------------
+
+#[test]
+fn scheduled_candidate_hash_is_visible_in_state_and_events() {
+    let (env, client, owner) = setup();
+    let hash = upload_candidate(&env);
+
+    client.schedule_upgrade(&owner, &hash);
+
+    // The view exposes the same hash the operator reviewed.
+    let pending = client.pending_upgrade().expect("upgrade is pending");
+    assert_eq!(pending.wasm_hash, hash);
+    assert_eq!(pending.eligible_at, pending.scheduled_at + UPGRADE_DELAY_SECONDS);
+
+    // The schedule event carries the hash and both timestamps.
+    assert_emitted(
+        &env,
+        &client.address,
+        UpgradeScheduled {
+            owner: owner.clone(),
+            new_wasm_hash: hash.clone(),
+            scheduled_at: pending.scheduled_at,
+            eligible_at: pending.eligible_at,
+        },
+    );
+}
+
+#[test]
+fn rescheduling_replaces_the_candidate_hash() {
+    let (env, client, owner) = setup();
+    let first = upload_candidate(&env);
+    client.schedule_upgrade(&owner, &first);
+
+    // A second candidate with different bytes gets a different hash.
+    let second = env
+        .deployer()
+        .upload_contract_wasm(&[0u8, 1, 2, 3][..]);
+    assert_ne!(first, second);
+
+    client.schedule_upgrade(&owner, &second);
+    assert_eq!(client.pending_upgrade().unwrap().wasm_hash, second);
 }

@@ -10,13 +10,20 @@ LOCAL_FRIENDBOT_URL ?= http://localhost:8000/friendbot
 LOCAL_PASSPHRASE ?= Standalone Network ; February 2017
 KEY_NAME ?= me
 
-.PHONY: help dev contracts deploy-local seed-local frontend backend test lint
+.PHONY: help check-stellar-cli dev contracts deploy-local seed-local frontend backend test lint
 
 help: ## List the available targets
 	@awk 'BEGIN { FS = ":.*## " } /^[a-zA-Z_-]+:.*## / { printf "  %-14s %s\n", $$1, $$2 }' $(MAKEFILE_LIST)
 	@printf '\nDefault target: help\n'
 
-dev: ## Start the local quickstart + backend services and install dependencies
+check-stellar-cli:
+	@command -v stellar >/dev/null 2>&1 || { \
+		echo "ERROR: the Stellar CLI ('stellar') is not installed or not on PATH." >&2; \
+		echo "Install it (https://developers.stellar.org/docs/tools/cli), then re-run this command." >&2; \
+		exit 1; \
+	}
+
+dev: check-stellar-cli ## Start the local quickstart + backend services and install dependencies
 	npm install
 	@if command -v rustup >/dev/null 2>&1; then rustup target add wasm32v1-none; fi
 	$(COMPOSE) --profile soroban up -d postgres redis mailpit soroban

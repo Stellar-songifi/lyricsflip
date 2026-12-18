@@ -211,6 +211,24 @@ pub struct ContractUpgraded {
 
 #[contractevent]
 #[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpgradeScheduled {
+    #[topic]
+    pub owner: Address,
+    pub new_wasm_hash: BytesN<32>,
+    pub scheduled_at: u64,
+    pub eligible_at: u64,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct UpgradeCancelled {
+    #[topic]
+    pub owner: Address,
+    pub wasm_hash: BytesN<32>,
+}
+
+#[contractevent]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SchemaMigrated {
     #[topic]
     pub caller: Address,

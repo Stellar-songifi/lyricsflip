@@ -468,6 +468,21 @@ pub enum DataKey {
     DifficultyCardAt((u32, u32)),
     GenreDecadeCardCount((Genre, u64)),
     GenreDecadeCardAt((Genre, u64, u32)),
+    /// Owner-scheduled code upgrade waiting out `UPGRADE_DELAY_SECONDS`.
+    /// Present only while an upgrade is pending.
+    PendingUpgrade,
+}
+
+/// A code upgrade that has been scheduled but not yet executed or cancelled.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PendingUpgrade {
+    /// Hash of the WASM to install. Must already be uploaded when executed.
+    pub wasm_hash: BytesN<32>,
+    /// Ledger timestamp when the upgrade was scheduled.
+    pub scheduled_at: u64,
+    /// Earliest ledger timestamp at which `execute_upgrade` succeeds.
+    pub eligible_at: u64,
 }
 
 /// LF-293: per-card breakdown returned by `get_round_summary`.

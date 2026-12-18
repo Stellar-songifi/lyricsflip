@@ -30,3 +30,15 @@ export function clampLabel(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   return `${text.slice(0, Math.max(0, maxChars - 1))}…`;
 }
+
+/**
+ * How long share previews (metadata and OG/Twitter images) may be served from
+ * cache. A round's result is final once it completes, so a preview fetched
+ * before completion stops advertising active play within this interval.
+ */
+export const SHARE_CACHE_SECONDS = 60;
+
+/** Footer label for a share image. Finished rounds never advertise play. */
+export function shareFooterLabel(rank: number): string {
+  return rank > 0 ? `Rank #${rank}` : "Round complete";
+}

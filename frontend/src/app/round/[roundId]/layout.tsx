@@ -12,7 +12,7 @@
  * Part of Issue #906 / LF-320.
  */
 import type { Metadata } from "next";
-import { pickPublicRoundPreview } from "./round-preview";
+import { pickPublicRoundPreview, SHARE_CACHE_SECONDS } from "./round-preview";
 
 const APP_URL =
   process.env.NEXT_PUBLIC_APP_URL ??
@@ -35,12 +35,12 @@ export async function generateMetadata({
 
   try {
     const res = await fetch(`${APP_URL}/api/rounds/${safeId}`, {
-      next: { revalidate: 60 },
+      next: { revalidate: SHARE_CACHE_SECONDS },
     });
     if (res.ok) {
       const { score, genre, rank } = pickPublicRoundPreview(await res.json());
       title = `${score} pts in ${genre} | LyricsFlip`;
-      description = `Scored ${score} points in ${genre}${rank > 0 ? `, ranked #${rank}` : ""}. Play LyricsFlip!`;
+      description = `Scored ${score} points in ${genre}${rank > 0 ? `, ranked #${rank}` : ""}. Round complete on LyricsFlip.`;
     }
   } catch {
     // Ignore — fall back to defaults above

@@ -3,6 +3,8 @@ import {
   clampLabel,
   IMAGE_GENRE_MAX_CHARS,
   pickPublicRoundPreview,
+  SHARE_CACHE_SECONDS,
+  shareFooterLabel,
 } from "./round-preview";
 
 export const runtime = "edge";
@@ -38,7 +40,7 @@ async function getRoundResult(roundId: string): Promise<RoundResult> {
     const res = await fetch(
       `${baseUrl}/api/rounds/${encodeURIComponent(roundId)}`,
       {
-        next: { revalidate: 60 },
+        next: { revalidate: SHARE_CACHE_SECONDS },
       },
     );
 
@@ -195,7 +197,7 @@ export default async function Image({
             alignSelf: "center",
           }}
         >
-          {rank > 0 ? `Rank #${rank}` : "Play now on LyricsFlip"}
+          {shareFooterLabel(rank)}
         </div>
       </div>
     ),

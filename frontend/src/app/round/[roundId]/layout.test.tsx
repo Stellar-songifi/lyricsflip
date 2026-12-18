@@ -1,4 +1,5 @@
 import { generateMetadata } from './layout';
+import { SHARE_CACHE_SECONDS } from './round-preview';
 
 const INVITE_TOKEN = 'INVITE-SECRET-7f3a9c';
 
@@ -46,5 +47,21 @@ describe('round share metadata — private lobby (#1181)', () => {
     expect(serialized).not.toContain('?invite=x');
     expect(serialized).not.toContain('#y');
     expect(serialized).toContain('1%3Finvite%3Dx%23y');
+  });
+
+  it('stops advertising active play once a match completes (#1183)', async () => {
+    global.fetch = jest.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ score: 0, genre: 'Rock', rank: 0 }),
+    }) as unknown as typeof fetch;
+
+    const metadata = await generateMetadata({ params: { roundId: '7' } });
+
+    expect(metadata.description).not.toMatch(/Play/);
+    expect(metadata.description).toContain('Round complete');
+    expect(
+      (global.fetch as jest.Mock).mock.calls[0][1].next.revalidate,
+    ).toBe(SHARE_CACHE_SECONDS);
+    expect(SHARE_CACHE_SECONDS).toBeLessThanOrEqual(60);
   });
 });

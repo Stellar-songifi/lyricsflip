@@ -38,8 +38,13 @@ dev: ## Start the local quickstart + backend services and install dependencies
 		stellar keys generate --global $(KEY_NAME); \
 	fi
 	@addr=$$(stellar keys address $(KEY_NAME)); \
-		if ! curl -sf "$(LOCAL_FRIENDBOT_URL)?addr=$$addr" >/dev/null; then \
-			echo "Friendbot could not fund $$addr (already funded?)"; \
+		body=$$(curl -s "$(LOCAL_FRIENDBOT_URL)?addr=$$addr" || true); \
+		if echo "$$body" | grep -qi 'already'; then \
+			echo "$$addr is already funded; reusing it (re-runs keep the existing state)."; \
+		elif echo "$$body" | grep -q '"hash"'; then \
+			echo "Funded $$addr from friendbot."; \
+		else \
+			echo "Friendbot could not fund $$addr: $$body" >&2; exit 1; \
 		fi
 
 contracts: ## Format-check, test, and build the Soroban contracts

@@ -7,6 +7,7 @@ SHELL := /bin/bash
 COMPOSE ?= docker compose
 LOCAL_RPC_URL ?= http://localhost:8000/soroban/rpc
 LOCAL_FRIENDBOT_URL ?= http://localhost:8000/friendbot
+LOCAL_HORIZON_URL ?= http://localhost:8000
 LOCAL_PASSPHRASE ?= Standalone Network ; February 2017
 KEY_NAME ?= me
 
@@ -45,8 +46,14 @@ dev: check-stellar-cli ## Start the local quickstart + backend services and inst
 		stellar keys generate --global $(KEY_NAME); \
 	fi
 	@addr=$$(stellar keys address $(KEY_NAME)); \
-		if ! curl -sf "$(LOCAL_FRIENDBOT_URL)?addr=$$addr" >/dev/null; then \
-			echo "Friendbot could not fund $$addr (already funded?)"; \
+		fb_code=$$(curl -s -o /dev/null -w '%{http_code}' "$(LOCAL_FRIENDBOT_URL)?addr=$$addr"); \
+		if curl -sf "$(LOCAL_HORIZON_URL)/accounts/$$addr" | tr -d ' \n' | grep -q '"balance":"[1-9]'; then \
+			echo "Account $$addr is funded on the local network."; \
+		else \
+			echo "ERROR: account $$addr is not funded (Friendbot returned HTTP $$fb_code)." >&2; \
+			echo "Recoverable: make sure the quickstart is up ($(COMPOSE) ps soroban), then re-run: make dev" >&2; \
+			echo "Or fund it manually: curl -s '$(LOCAL_FRIENDBOT_URL)?addr=$$addr'" >&2; \
+			exit 1; \
 		fi
 
 contracts: ## Format-check, test, and build the Soroban contracts

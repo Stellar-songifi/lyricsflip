@@ -4,9 +4,10 @@ import type { QueryClient } from '@tanstack/react-query';
 import {
   type ContractErrorInfo,
   LYRICSFLIP_ERRORS,
-  parseContractError,
+  parseLocalizedContractError,
 } from './errors';
 import { reportError } from '@/lib/error-reporting';
+import { getClientLocale } from '@/i18n/messages';
 
 const PUBLIC_PASSPHRASE = 'Public Global Stellar Network ; September 2015';
 
@@ -163,8 +164,17 @@ export async function withTxToastResult<T>(
       txHash: hash,
     };
   } catch (err) {
-    const contractError = parseContractError(err, errors);
-    toast.error(`Failed: ${contractError.message}`, { id });
+    const contractError = parseLocalizedContractError(
+      err,
+      errors,
+      getClientLocale(),
+    );
+    toast.error(
+      contractError.rejected
+        ? contractError.message
+        : `Failed: ${contractError.message}`,
+      { id },
+    );
     reportError(err, {
       contractError:
         contractError.code !== undefined

@@ -44,6 +44,8 @@ export function PracticeModal() {
   const [index, setIndex] = useState(0);
   const [states, setStates] = useState<CardState[]>([]);
   const [timeLeft, setTimeLeft] = useState(CARD_TIME);
+  /** Bumped by "Play again" to start a fresh session from the first card. */
+  const [sessionId, setSessionId] = useState(0);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const announceRef = useRef<HTMLDivElement>(null);
   const optionsRef = useRef<HTMLUListElement>(null);
@@ -76,7 +78,7 @@ export function PracticeModal() {
         setStates(FALLBACK_PRACTICE_CARDS.map(() => ({ selected: null, revealed: false })));
         setStage('playing');
       });
-  }, [isModalOpen]);
+  }, [isModalOpen, sessionId]);
 
   /* ------------------------------------------------------------------ */
   /* Per-card countdown                                                    */
@@ -151,6 +153,13 @@ export function PracticeModal() {
         ? 'Correct!'
         : `Wrong. The answer was ${cards[index]?.title}.`;
     }
+  };
+
+  const handlePlayAgain = () => {
+    clearInterval(timerRef.current!);
+    lockedCardRef.current = null;
+    if (announceRef.current) announceRef.current.textContent = '';
+    setSessionId((id) => id + 1);
   };
 
   const handleNext = () => {
@@ -330,6 +339,14 @@ export function PracticeModal() {
             Connect Wallet &amp; Play
           </Button>
         </div>
+
+        <Button
+          variant="outline"
+          size="full"
+          onClick={handlePlayAgain}
+        >
+          Play Again
+        </Button>
 
         <Button
           variant="outline"

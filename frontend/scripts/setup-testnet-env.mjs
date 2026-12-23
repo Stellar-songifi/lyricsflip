@@ -4,42 +4,43 @@
 //
 // #1205: with `--check` the script only compares .env.local against the
 // manifest, lists every setting that needs regeneration, and exits 1 if any.
+//
+// #1208: managed settings are merged into the existing file; custom local
+// values (such as a custom NEXT_PUBLIC_API_URL) and unrelated entries survive.
+// Paths can be overridden with --manifest, --template and --env-file.
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { findStaleSettings } from './testnet-env-drift.mjs';
+import { mergeEnv, parseEnv } from './testnet-env-merge.mjs';
 
 const FRONTEND_DIR = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const REPO_ROOT = resolve(FRONTEND_DIR, '..');
-const DEPLOYMENT_FILE = join(REPO_ROOT, 'deployments', 'testnet.json');
-const TEMPLATE_FILE = join(FRONTEND_DIR, '.env.example');
-const LOCAL_ENV_FILE = join(FRONTEND_DIR, '.env.local');
+const argv = process.argv.slice(2);
+
+const option = (name, fallback) => {
+  const index = argv.indexOf(name);
+  if (index === -1) return fallback;
+  const value = argv[index + 1];
+  if (!value || value.startsWith('--')) {
+    console.error(`setup-testnet-env: ${name} needs a path`);
+    process.exit(2);
+  }
+  return resolve(value);
+};
+
+const DEPLOYMENT_FILE = option(
+  '--manifest',
+  join(REPO_ROOT, 'deployments', 'testnet.json'),
+);
+const TEMPLATE_FILE = option('--template', join(FRONTEND_DIR, '.env.example'));
+const LOCAL_ENV_FILE = option('--env-file', join(FRONTEND_DIR, '.env.local'));
 const CONTRACT_ID = /^C[A-Z2-7]{55}$/;
 
 const fail = (message) => {
   console.error(`setup-testnet-env: ${message}`);
   process.exit(1);
-};
-
-const assignment = (line) => line.match(/^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$/);
-
-const unquote = (value) => {
-  const trimmed = value.trim();
-  return /^"(.*)"$/.test(trimmed) || /^'(.*)'$/.test(trimmed)
-    ? trimmed.slice(1, -1)
-    : trimmed;
-};
-
-const quote = (value) => `"${value.replace(/(["\\])/g, '\\$1')}"`;
-
-const parseEnv = (text) => {
-  const values = new Map();
-  for (const line of text.split(/\r?\n/)) {
-    const match = assignment(line);
-    if (match) values.set(match[1], unquote(match[2]));
-  }
-  return values;
 };
 
 if (!existsSync(DEPLOYMENT_FILE)) fail(`${DEPLOYMENT_FILE} not found`);
@@ -69,18 +70,18 @@ const overrides = new Map([
   ['NEXT_PUBLIC_LYRICSFLIP_NFT_CONTRACT_ID', deployment.lyricsflipNft],
 ]);
 
-const existing = existsSync(LOCAL_ENV_FILE)
-  ? parseEnv(readFileSync(LOCAL_ENV_FILE, 'utf8'))
-  : new Map();
+const existingText = existsSync(LOCAL_ENV_FILE)
+  ? readFileSync(LOCAL_ENV_FILE, 'utf8')
+  : '';
 
-if (process.argv.includes('--check')) {
+if (argv.includes('--check')) {
   if (!existsSync(LOCAL_ENV_FILE)) {
     console.error(
       `setup-testnet-env: ${LOCAL_ENV_FILE} not found; run npm run env:testnet`,
     );
     process.exit(1);
   }
-  const stale = findStaleSettings(overrides, existing);
+  const stale = findStaleSettings(overrides, parseEnv(existingText));
   if (stale.length === 0) {
     console.log(`${LOCAL_ENV_FILE} matches ${DEPLOYMENT_FILE}`);
     process.exit(0);
@@ -97,27 +98,13 @@ if (process.argv.includes('--check')) {
   process.exit(1);
 }
 
-const templateLines = readFileSync(TEMPLATE_FILE, 'utf8').split(/\r?\n/);
-const templateKeys = new Set();
-
-const lines = templateLines.map((line) => {
-  const match = assignment(line);
-  if (!match) return line;
-  const [, key, templateValue] = match;
-  templateKeys.add(key);
-  const value =
-    overrides.get(key) ?? existing.get(key) ?? unquote(templateValue);
-  return `${key}=${quote(value)}`;
+const merged = mergeEnv({
+  templateText: readFileSync(TEMPLATE_FILE, 'utf8'),
+  existingText,
+  managed: overrides,
 });
 
-const extraLines = [...existing]
-  .filter(([key]) => !templateKeys.has(key))
-  .map(([key, value]) => `${key}=${quote(value)}`);
-if (extraLines.length > 0) {
-  lines.push('', '# Preserved from the previous .env.local', ...extraLines);
-}
-
-writeFileSync(LOCAL_ENV_FILE, lines.join('\n'), { mode: 0o600 });
+writeFileSync(LOCAL_ENV_FILE, merged, { mode: 0o600 });
 
 console.log(`Wrote ${LOCAL_ENV_FILE} from ${DEPLOYMENT_FILE}`);
 console.log(`  lyricsflip:     ${deployment.lyricsflip}`);
